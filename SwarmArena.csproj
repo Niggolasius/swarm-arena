@@ -19,10 +19,11 @@
 
   <ItemGroup>
     <Compile Remove="tools/**" />
+    <None Remove="tools/**;art/**" />
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="assets/**/*" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="assets/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
 
 </Project>
