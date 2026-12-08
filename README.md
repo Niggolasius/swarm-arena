@@ -22,16 +22,32 @@ dotnet publish -c Release -r win-x64 --self-contained true -o publish/win-x64
 
 ## Steuerung
 
-| Taste | Funktion |
+| Eingabe | Funktion |
 |---|---|
 | WASD / Pfeile | Bewegen (Waffen feuern automatisch auf den nächsten Gegner) |
+| Tab | Regler-Panel (alle Werte live, Rechtsklick auf Slider = Standardwert) |
+| Mausrad | Zoom am Mauszeiger |
+| Rechte/mittlere Maus ziehen | Kamera frei bewegen, C = wieder dem Spieler folgen |
+| Linksklick | Gegner am Mauszeiger spawnen (Typ/Anzahl/Radius im Panel), Shift halten = Dauer |
+| P / . | Pause / Einzelbild weiter |
+| K | Alle Gegner töten (mit allen Todeseffekten) |
+| F1 | Stress-Test an/aus, Bild auf/ab = Ziel ±5000 |
+| F2 / F3 | Gegner-Rendering / Separation an/aus |
+| H | HUD an/aus |
 | 1 / 2 / 3 | Upgrade wählen (zwischen den Wellen) |
-| F1 | Stress-Test an/aus (Spieler unverwundbar, Gegnerzahl wird gehalten) |
-| Bild auf / ab | Stress-Ziel ±5000 (Standard 20 000, max. 60 000) |
-| F2 | Gegner-Rendering an/aus (Simulation vs. Rendering messen) |
-| F3 | Separation an/aus |
-| F4 | FPS-Limit 60 an/aus |
 | R | Neustart nach Game Over |
+
+Einstellungen lassen sich im Panel unter „Datei“ als `tuning.json` neben der .exe speichern und werden beim Start geladen.
+
+## Grafik
+
+- **KayKit** (Standard): 3D-Figuren von Kay Lousberg (CC0), vorab in 8 Richtungen zu Sprites gerendert.
+  Quellen in `art/kaykit/`, Atlas in `assets/kaykit/`. Neu backen (z. B. nach Änderungen an Kamera/Licht/Figuren):
+  ```bash
+  dotnet run -c Release --project tools/SpriteBaker -- art/kaykit assets/kaykit
+  ```
+  Einstellungen (Zellgröße, Kamerawinkel, Figuren, Animationen) stehen oben in `tools/SpriteBaker/Program.cs`.
+- **0x72 DungeonTileset II** (CC0): Pixel-Variante, Boden, Messer, Münzen. Umschalten im Panel unter „Grafik“.
 
 ## Benchmark
 
@@ -40,7 +56,7 @@ dotnet run -c Release -- --bench 20000 --frames 600
 ```
 
 Gibt durchschnittliche Sim-/Draw-Zeit und die Zahl der GC-Läufe aus.
-Optional: `--nosep` (ohne Separation), `--screenshot bild.png` (landet im Arbeitsverzeichnis).
+Optional: `--nosep` (ohne Separation), `--fxdemo` (Effekt-Szene), `--screenshot bild.png --shotframe N` (landet im Arbeitsverzeichnis).
 
 ## Architektur
 
@@ -69,5 +85,6 @@ Auf echter Hardware mit GPU sollten die Werte deutlich besser sein; das ist noch
 ## Nächste Schritte
 
 - Shop/Items zwischen den Wellen (aktuell: einfache Level-up-Auswahl als Platzhalter)
+- Boden/Projektile im KayKit-Stil (aktuell noch 0x72-Pixel)
 - Gegner-Typen mit eigenen Verhalten (Fernkampf, Charger), Spawn-Warnung
 - Writeback/Projektile ebenfalls parallelisieren, falls nötig

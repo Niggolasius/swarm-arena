@@ -61,7 +61,8 @@ public sealed class Game : IDisposable
     private readonly List<(Vector2 Pos, int Xp)> _orbSpawns = new(8192);
 
     private readonly Random _rng = new(1234);
-    private readonly SpriteAtlas _atlas = new();
+    private List<SpriteAtlas> _atlases = new();
+    private string _atlasStatus = "";
     private readonly Animations _anims = new();
     private readonly Effects _fx = new();
     private readonly Sfx _sfx;
@@ -92,7 +93,7 @@ public sealed class Game : IDisposable
     public int UiLeft;           // Breite des offenen Panels, HUD rückt nach rechts
 
     public LevelUpChoice LevelUp { get; }
-    public string AtlasStatus => _atlas.Status;
+    public string AtlasStatus => _atlasStatus;
     public float ArenaW => T.ArenaSize;
     public float ArenaH => T.ArenaSize;
 
@@ -101,8 +102,9 @@ public sealed class Game : IDisposable
         _separateRow = SeparateRow;   // Delegate einmal anlegen, nicht pro Frame
         if (loadTuning) T.Load();
         Content.Register(_anims);
-        _atlas.LoadFromFolder(assetsDir);
-        _anims.Resolve(_atlas);
+        _atlases = SpriteAtlas.LoadAll(assetsDir, out _atlasStatus);
+        _anims.Resolve(_atlases);
+        Content.Use(T.UseKayKit, _anims);
         _sfx = new Sfx();
         _hud = new Hud(this);
         LevelUp = new LevelUpChoice(this, _rng);
@@ -168,6 +170,15 @@ public sealed class Game : IDisposable
     }
 
     public void ClearEnemies() => _world.Destroy(in _enemyQ);
+
+    /// <summary>Grafikstil live wechseln. Gegner-IDs hängen am Stil, deshalb werden Gegner und Effekte geleert.</summary>
+    public void SetArtStyle(bool kaykit)
+    {
+        T.UseKayKit = kaykit;
+        _world.Destroy(in _enemyQ);
+        _fx.Clear();
+        Content.Use(kaykit, _anims);
+    }
     public void ClearEffects() => _fx.Clear();
     public void SkipWave() { if (State == GameState.Playing) EndWave(); }
     public void GiveLevel() { Player.PendingLevelUps++; Player.Level++; }
@@ -626,8 +637,11 @@ public sealed class Game : IDisposable
         _fx.Burst(pos, dir, particles, T.ParticleSpeed * boost, T.ParticleLife, T.ParticleSize, def.Color, 100f);
         if (full) _fx.Burst(pos, dir, particles / 3, T.ParticleSpeed * 0.5f, T.ParticleLife * 0.7f, T.ParticleSize * 0.7f, new Color(255, 250, 235, 255));
 
-        var anim = _anims[_anims.ForDirection(s.Anim, -dir)];
-        _fx.Kill(pos, dir, anim, _time * anim.Fps * T.AnimSpeedMult + s.AnimOffset, s.FlipX,
+        // KayKit: getroffene Pose (letzter Hit-Frame) fliegt weg, Blick zum Schützen
+        bool hasHit = def.HitAnimId != ushort.MaxValue && _anims.Has(def.HitAnimId);
+        var anim = _anims[_anims.ForDirection(hasHit ? def.HitAnimId : s.Anim, -dir)];
+        float frame = hasHit ? anim.Frames.Length - 1 : _time * anim.Fps * T.AnimSpeedMult + s.AnimOffset;
+        _fx.Kill(pos, dir, anim, frame, s.FlipX,
                  crit ? Math.Max(T.DeathPieces, 2) : T.DeathPieces,
                  T.CorpseSpeed * boost, T.CorpseUpSpeed * boost, T.CorpseSpin, T.CorpseLife);
 
@@ -816,17 +830,11 @@ public sealed class Game : IDisposable
                 if (InView(pos[k].Value, viewMin, viewMax)) DrawSprite(spr[k].Anim, pos[k].Value, animT, spr[k].AnimOffset, false, Color.White, 0, 1f, 1f);
         }
 
-        _fx.DrawCorpses(_atlas, viewMin, viewMax, T.SpriteScale);
+        _fx.DrawCorpses(viewMin, viewMax, T.SpriteScale);
 
         if (T.RenderEnemies)
         {
-            DrawEnemies(viewMin, viewMax, animT, flashPass: false);
-            if (_flashShaderOk)
-            {
-                Raylib.BeginShaderMode(_flashShader);
-                DrawEnemies(viewMin, viewMax, animT, flashPass: true);
-                Raylib.EndShaderMode();
-            }
+            DrawEnemies(viewMin, viewMax, animT);
         }
 
         foreach (ref var chunk in _world.Query(in _projQ))
@@ -858,10 +866,28 @@ public sealed class Game : IDisposable
         DrawMs = _sw.Elapsed.TotalMilliseconds;
     }
 
-    private void DrawEnemies(Vector2 viewMin, Vector2 viewMax, float animT, bool flashPass)
+    private struct DrawCmd
+    {
+        public Vector2 Pos;
+        public float Rot, Sx, Sy, Offset, Flash;
+        public ushort Anim;
+        public short Frame;
+        public bool Flip;
+    }
+    private DrawCmd[] _cmds = new DrawCmd[4096], _sorted = new DrawCmd[4096];
+    private int[] _bucket = new int[4097];
+
+    /// <summary>
+    /// Sammelt sichtbare Gegner, sortiert sie per Counting Sort nach Y (hinten zuerst, O(n))
+    /// und zeichnet sie. Danach optional der Weiß-Blitz-Pass über dieselbe Liste.
+    /// </summary>
+    private void DrawEnemies(Vector2 viewMin, Vector2 viewMax, float animT)
     {
         float bob = T.WalkBob, wobble = T.WalkWobble, sq = T.Squash * 0.35f, scale = T.SpriteScale;
         float flashTime = MathF.Max(T.HitFlashTime, 0.0001f);
+        var defs = Content.Enemies;
+        float moving = T.FreezeEnemies ? 0f : 1f;
+        int n = 0;
         foreach (ref var chunk in _world.Query(in _enemyQ))
         {
             var pos = chunk.GetSpan<Position>();
@@ -871,40 +897,83 @@ public sealed class Game : IDisposable
             for (int k = 0; k < chunk.Count; k++)
             {
                 ref var e = ref en[k];
-                if (flashPass && e.HitFlash <= 0) continue;
                 var p = pos[k].Value;
                 if (!InView(p, viewMin, viewMax)) continue;
+                if (n == _cmds.Length) { Array.Resize(ref _cmds, n * 2); _sorted = new DrawCmd[n * 2]; }
 
                 float phase = animT * 10f + spr[k].AnimOffset * 3f;
-                float moving = T.FreezeEnemies ? 0f : 1f;
-                var drawPos = p + new Vector2(0, -MathF.Abs(MathF.Sin(phase)) * bob * moving);
-                float rot = MathF.Sin(phase) * wobble * moving;
-                // Squash & Stretch: breit + flach beim Treffer
-                float sx = scale * (1f + sq * e.Squash), sy = scale * (1f - sq * 0.7f * e.Squash);
-                ushort anim = _anims.ForDirection(spr[k].Anim, vel[k].Value);
-                var tint = flashPass ? new Color((byte)255, (byte)255, (byte)255, (byte)(255 * Math.Clamp(e.HitFlash / flashTime, 0f, 1f))) : Color.White;
-                DrawSprite(anim, drawPos, animT, spr[k].AnimOffset, spr[k].FlipX, tint, rot, sx, sy);
+                var def = defs[e.Type];
+                int frame = -1;
+                ushort baseAnim = spr[k].Anim;
+                if (e.Squash > 0 && def.HitAnimId != ushort.MaxValue)
+                {   // Treffer-Reaktion: Hit-Animation läuft einmal durch, solange Squash abklingt
+                    baseAnim = def.HitAnimId;
+                    frame = (int)((1f - e.Squash) * 4f);
+                }
+                ref var c = ref _cmds[n++];
+                c.Pos = p + new Vector2(0, -MathF.Abs(MathF.Sin(phase)) * bob * moving);
+                c.Rot = MathF.Sin(phase) * wobble * moving;
+                c.Sx = scale * (1f + sq * e.Squash);              // Squash & Stretch: breit + flach beim Treffer
+                c.Sy = scale * (1f - sq * 0.7f * e.Squash);
+                c.Anim = _anims.ForDirection(baseAnim, e.Squash > 0 && e.Knock != Vector2.Zero ? -e.Knock : vel[k].Value);
+                c.Frame = (short)frame;
+                c.Flip = spr[k].FlipX;
+                c.Offset = spr[k].AnimOffset;
+                c.Flash = e.HitFlash > 0 ? Math.Clamp(e.HitFlash / flashTime, 0f, 1f) : 0f;
             }
         }
+
+        // Counting Sort nach Y in max. 4096 Buckets über den sichtbaren Bereich
+        float y0 = viewMin.Y, yRange = MathF.Max(viewMax.Y - viewMin.Y, 1f);
+        int buckets = 4096;
+        Array.Clear(_bucket);
+        for (int i = 0; i < n; i++) _bucket[Bucket(_cmds[i].Pos.Y) + 1]++;
+        for (int b = 0; b < buckets; b++) _bucket[b + 1] += _bucket[b];
+        for (int i = 0; i < n; i++) _sorted[_bucket[Bucket(_cmds[i].Pos.Y)]++] = _cmds[i];
+
+        for (int i = 0; i < n; i++)
+        {
+            ref var c = ref _sorted[i];
+            DrawSprite(c.Anim, c.Pos, animT, c.Offset, c.Flip, Color.White, c.Rot, c.Sx, c.Sy, c.Frame);
+        }
+        if (_flashShaderOk)
+        {
+            Raylib.BeginShaderMode(_flashShader);
+            for (int i = 0; i < n; i++)
+            {
+                ref var c = ref _sorted[i];
+                if (c.Flash <= 0) continue;
+                DrawSprite(c.Anim, c.Pos, animT, c.Offset, c.Flip, new Color((byte)255, (byte)255, (byte)255, (byte)(255 * c.Flash)), c.Rot, c.Sx, c.Sy, c.Frame);
+            }
+            Raylib.EndShaderMode();
+        }
+
+        int Bucket(float y) => Math.Clamp((int)((y - y0) / yRange * (buckets - 1)), 0, buckets - 1);
     }
 
     private void DrawPlayer(float animT)
     {
         var pl = Player;
         bool blink = pl.Invuln > 0 && ((int)(_time * 20) & 1) == 0;
-        ushort anim = _anims.ForDirection(pl.Moving ? Content.Anims.PlayerRun : Content.Anims.PlayerIdle, pl.Facing);
+        ushort idle = Content.Anims.PlayerIdle, run = Content.Anims.PlayerRun;
+        if (Content.UsingKayKit)
+        {
+            int h = Math.Clamp(T.Hero, 0, Content.HeroNames.Length - 1);
+            idle = Content.Anims.HeroIdle[h]; run = Content.Anims.HeroRun[h];
+        }
+        ushort anim = _anims.ForDirection(pl.Moving ? run : idle, pl.Facing);
         DrawSprite(anim, pl.Pos - new Vector2(0, 6), animT, 0, pl.Facing.X < 0, blink ? new Color(255, 255, 255, 90) : Color.White, 0, T.SpriteScale, T.SpriteScale);
     }
 
     private static bool InView(Vector2 p, Vector2 min, Vector2 max) =>
         p.X >= min.X && p.Y >= min.Y && p.X <= max.X && p.Y <= max.Y;
 
-    private void DrawSprite(ushort animId, Vector2 pos, float animT, float offset, bool flip, Color tint, float rotation, float sx, float sy)
+    private void DrawSprite(ushort animId, Vector2 pos, float animT, float offset, bool flip, Color tint, float rotation, float sx, float sy, int frame = -1)
     {
         var a = _anims[animId];
         if (a.Frames.Length > 0)
         {
-            int f = (int)(animT * a.Fps + offset) % a.Frames.Length;
+            int f = frame >= 0 ? Math.Min(frame, a.Frames.Length - 1) : (int)(animT * a.Fps + offset) % a.Frames.Length;
             var src = a.Frames[f];
             float w = src.Width * a.Scale * sx, h = src.Height * a.Scale * sy;
             // Füße bleiben am Boden: Ursprung unten-mittig, Position = Mitte der ungestauchten Figur
@@ -912,7 +981,7 @@ public sealed class Game : IDisposable
             var dest = new Rectangle(pos.X, pos.Y + h0 * 0.5f, w, h);
             var origin = new Vector2(w / 2f, h);
             if (flip && a.Directions == 1) src.Width = -src.Width;
-            Raylib.DrawTexturePro(_atlas.Texture, src, dest, origin, rotation, tint);
+            Raylib.DrawTexturePro(a.Texture, src, dest, origin, rotation, tint);
         }
         else
         {
@@ -940,7 +1009,7 @@ public sealed class Game : IDisposable
         var src = floor.Frames[0];
         for (int y = y0; y < y1; y++)
         for (int x = x0; x < x1; x++)
-            Raylib.DrawTextureRec(_atlas.Texture, src, new Vector2(x * 16, y * 16), Color.White);
+            Raylib.DrawTextureRec(floor.Texture, src, new Vector2(x * 16, y * 16), Color.White);
     }
 
     private void DrawGridOverlay(Vector2 viewMin, Vector2 viewMax)
@@ -972,7 +1041,7 @@ public sealed class Game : IDisposable
     {
         if (_flashShaderOk) Raylib.UnloadShader(_flashShader);
         _sfx.Dispose();
-        _atlas.Dispose();
+        foreach (var a in _atlases) a.Dispose();
         _world.Dispose();
     }
 }

@@ -19,7 +19,7 @@ public sealed class TuningPanel
     }
     private sealed class Toggle : Item { public required Func<bool> Get; public required Action<bool> Set; }
     private sealed class Button : Item { public required Action Click; }
-    private sealed class Choice : Item { public required Func<int> Get; public required Action<int> Set; public required string[] Options; public int Offset; }
+    private sealed class Choice : Item { public required Func<int> Get; public required Action<int> Set; public required string[] Options; public int Offset; public Func<string[]>? Dynamic; }
 
     private readonly List<Item> _items = new();
     private readonly HashSet<string> _collapsed = new();
@@ -41,6 +41,9 @@ public sealed class TuningPanel
         Btn("Datei", "Laden", () => Status(t.Load() ? "Geladen" : "Keine tuning.json gefunden"));
         Btn("Datei", "Alles auf Standard", () => { t.ResetToDefaults(); Status("Standardwerte gesetzt"); });
 
+        Tog("Grafik", "KayKit-3D-Figuren (sonst Pixel)", () => t.UseKayKit, v => g.SetArtStyle(v));
+        _items.Add(new Choice { Group = "Grafik", Label = "Held", Get = () => t.Hero, Set = v => t.Hero = v, Options = Content.HeroNames });
+
         Tog("Spiel", "Pause (P)", () => t.Paused, v => t.Paused = v);
         Btn("Spiel", "Einzelbild weiter (.)", g.Step);
         Sl("Spiel", "Spielgeschwindigkeit", () => t.TimeScale, v => t.TimeScale = v, 0.05f, 4f);
@@ -61,10 +64,7 @@ public sealed class TuningPanel
         SlI("Spawning", "Max. Gegner (Wellen)", () => t.MaxEnemies, v => t.MaxEnemies = v, 100, 50000);
         Sl("Spawning", "Elite-Chance", () => t.EliteChance, v => t.EliteChance = v, 0f, 0.5f, fmt: "0.000");
 
-        var types = new string[Content.Enemies.Length + 1];
-        types[0] = "Zufall";
-        for (int i = 0; i < Content.Enemies.Length; i++) types[i + 1] = Content.Enemies[i].Name;
-        _items.Add(new Choice { Group = "Spawn-Pinsel (Linksklick)", Label = "Typ", Get = () => t.BrushType, Set = v => t.BrushType = v, Options = types, Offset = -1 });
+        _items.Add(new Choice { Group = "Spawn-Pinsel (Linksklick)", Label = "Typ", Get = () => t.BrushType, Set = v => t.BrushType = v, Options = Array.Empty<string>(), Offset = -1, Dynamic = BrushTypeNames });
         SlI("Spawn-Pinsel (Linksklick)", "Anzahl pro Klick", () => t.BrushCount, v => t.BrushCount = v, 1, 5000);
         Sl("Spawn-Pinsel (Linksklick)", "Radius", () => t.BrushRadius, v => t.BrushRadius = v, 0f, 800f, fmt: "0");
         Btn("Spawn-Pinsel (Linksklick)", "Ring aus 500 um Spieler", () => g.SpawnRing(500, 260));
@@ -144,6 +144,17 @@ public sealed class TuningPanel
         _items.Add(new Slider { Group = g, Label = l, Get = () => get(), Set = v => set((int)MathF.Round(v)), Min = min, Max = max, Default = get(), IsInt = true, Fmt = "0" });
     private void Tog(string g, string l, Func<bool> get, Action<bool> set) => _items.Add(new Toggle { Group = g, Label = l, Get = get, Set = set });
     private void Btn(string g, string l, Action a) => _items.Add(new Button { Group = g, Label = l, Click = a });
+    private string[] _brushNames = Array.Empty<string>();
+    private EnemyDef[]? _brushFor;
+    private string[] BrushTypeNames()
+    {
+        if (_brushFor == Content.Enemies) return _brushNames;
+        _brushFor = Content.Enemies;
+        _brushNames = new[] { "Zufall" }.Concat(Content.Enemies.Select(e => e.Name)).ToArray();
+        if (_g.T.BrushType >= Content.Enemies.Length) _g.T.BrushType = -1;
+        return _brushNames;
+    }
+
     private void Status(string s) { _status = s; _statusTime = 3f; }
 
     /// <summary>Vor game.Update aufrufen, damit das Spiel weiß, ob die Maus über dem Panel ist.</summary>
@@ -252,6 +263,7 @@ public sealed class TuningPanel
             }
             case Choice c:
             {
+                if (c.Dynamic != null) c.Options = c.Dynamic();
                 int idx = c.Get() - c.Offset;
                 var r = new Rectangle(200, y, Width - 200 - Pad, RowH);
                 bool hover = Raylib.CheckCollisionPointRec(m, r);

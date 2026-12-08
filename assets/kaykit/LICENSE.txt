@@ -1,0 +1,3 @@
+KayKit Adventurers 2.0 + Skeletons 1.1 von Kay Lousberg (www.kaylousberg.com)
+Lizenz: CC0 1.0
+Gerendert mit tools/SpriteBaker aus art/kaykit.

@@ -34,7 +34,8 @@ public sealed class Effects
     private readonly Rectangle[] _cSrc = new Rectangle[MaxCorpses];   // Atlas-Region (ganzer Frame oder Stück)
     private readonly Color[] _cColor = new Color[MaxCorpses];         // nur für Platzhalter
     private readonly bool[] _cFlip = new bool[MaxCorpses];
-    private bool _hasAtlas;
+    private readonly Texture2D[] _cTex = new Texture2D[MaxCorpses];   // Id 0 = Platzhalter
+    private readonly float[] _cScale = new float[MaxCorpses];
     public int CorpseCount { get; private set; }
 
     // ---- Schadenszahlen
@@ -79,8 +80,9 @@ public sealed class Effects
     {
         if (life <= 0) return;
         Rectangle frame;
-        if (anim.Frames.Length > 0) { frame = anim.Frames[(int)animTime % anim.Frames.Length]; _hasAtlas = true; }
-        else frame = new Rectangle(0, 0, anim.FallbackSize, anim.FallbackSize);
+        float drawScale = anim.Scale;
+        if (anim.Frames.Length > 0) frame = anim.Frames[Math.Clamp((int)animTime, 0, int.MaxValue) % anim.Frames.Length];
+        else { frame = new Rectangle(0, 0, anim.FallbackSize, anim.FallbackSize); drawScale = 1f; }
 
         pieces = Math.Clamp(pieces, 1, 4);
         float pw = frame.Width / pieces, ph = frame.Height / pieces;
@@ -91,7 +93,7 @@ public sealed class Effects
             if (CorpseCount >= MaxCorpses) return;
             int k = CorpseCount++;
             // Stücke fliegen zusätzlich von der Mitte weg
-            var local = new Vector2((px + 0.5f) * pw - frame.Width / 2, (py + 0.5f) * ph - frame.Height / 2);
+            var local = new Vector2((px + 0.5f) * pw - frame.Width / 2, (py + 0.5f) * ph - frame.Height / 2) * drawScale;
             if (flip) local.X = -local.X;
             float spread = pieces > 1 ? 1.4f : 0.7f;
             float a = baseA + (_rng.NextSingle() - 0.5f) * spread;
@@ -106,7 +108,9 @@ public sealed class Effects
             _cMaxLife[k] = _cLife[k] = life * (0.85f + 0.3f * _rng.NextSingle());
             _cSrc[k] = new Rectangle(frame.X + px * pw, frame.Y + py * ph, pw, ph);
             _cColor[k] = anim.FallbackColor;
-            _cFlip[k] = flip;
+            _cFlip[k] = flip && anim.Directions == 1;
+            _cTex[k] = anim.Frames.Length > 0 ? anim.Texture : default;
+            _cScale[k] = drawScale;
         }
     }
 
@@ -187,7 +191,7 @@ public sealed class Effects
         int l = --CorpseCount;
         _cPos[k] = _cPos[l]; _cVel[k] = _cVel[l]; _cZ[k] = _cZ[l]; _cVz[k] = _cVz[l];
         _cRot[k] = _cRot[l]; _cSpin[k] = _cSpin[l]; _cLife[k] = _cLife[l]; _cMaxLife[k] = _cMaxLife[l];
-        _cSrc[k] = _cSrc[l]; _cColor[k] = _cColor[l]; _cFlip[k] = _cFlip[l];
+        _cSrc[k] = _cSrc[l]; _cColor[k] = _cColor[l]; _cFlip[k] = _cFlip[l]; _cTex[k] = _cTex[l]; _cScale[k] = _cScale[l];
     }
 
     // ------------------------------------------------------------ Draw (innerhalb BeginMode2D)
@@ -200,15 +204,14 @@ public sealed class Effects
             var p = _cPos[k];
             if (p.X < viewMin.X || p.Y < viewMin.Y || p.X > viewMax.X || p.Y > viewMax.Y) continue;
             float t = _cLife[k] / _cMaxLife[k];
-            float w = MathF.Max(_cSrc[k].Width, 4f) * scale * (1f - MathF.Min(_cZ[k], 60f) / 120f);
+            float w = MathF.Max(_cSrc[k].Width * _cScale[k], 4f) * scale * 0.7f * (1f - MathF.Min(_cZ[k], 60f) / 120f);
             byte alpha = (byte)(70 * MathF.Min(1f, t * 3f));
-            Raylib.DrawEllipse((int)p.X, (int)(p.Y + _cSrc[k].Height * 0.3f * scale), w * 0.5f, w * 0.18f, new Color((byte)0, (byte)0, (byte)0, alpha));
+            Raylib.DrawEllipse((int)p.X, (int)(p.Y + _cSrc[k].Height * _cScale[k] * 0.3f * scale), w * 0.5f, w * 0.18f, new Color((byte)0, (byte)0, (byte)0, alpha));
         }
     }
 
-    public void DrawCorpses(SpriteAtlas atlas, Vector2 viewMin, Vector2 viewMax, float scale)
+    public void DrawCorpses(Vector2 viewMin, Vector2 viewMax, float scale)
     {
-        bool tex = _hasAtlas && atlas.Loaded;
         for (int k = 0; k < CorpseCount; k++)
         {
             var p = _cPos[k];
@@ -217,12 +220,13 @@ public sealed class Effects
             byte alpha = (byte)(255 * MathF.Min(1f, t * 3f));          // erst am Ende ausblenden
             byte shade = (byte)(140 + 115 * MathF.Min(1f, t * 1.5f));  // liegt → leicht dunkler
             var src = _cSrc[k];
-            var dest = new Rectangle(p.X, p.Y - _cZ[k], src.Width * scale, src.Height * scale);
+            float sc = scale * _cScale[k];
+            var dest = new Rectangle(p.X, p.Y - _cZ[k], src.Width * sc, src.Height * sc);
             var origin = new Vector2(dest.Width / 2, dest.Height / 2);
-            if (tex)
+            if (_cTex[k].Id != 0)
             {
                 if (_cFlip[k]) src.Width = -src.Width;
-                Raylib.DrawTexturePro(atlas.Texture, src, dest, origin, _cRot[k], new Color(shade, shade, shade, alpha));
+                Raylib.DrawTexturePro(_cTex[k], src, dest, origin, _cRot[k], new Color(shade, shade, shade, alpha));
             }
             else
             {

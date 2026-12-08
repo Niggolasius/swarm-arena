@@ -18,6 +18,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Remove="tools/**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Include="assets/**/*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

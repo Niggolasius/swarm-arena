@@ -6,6 +6,7 @@ public sealed class Animation
 {
     public required string Name;
     public Rectangle[] Frames = Array.Empty<Rectangle>();
+    public Texture2D Texture;   // Atlas, in dem die Frames liegen
     public float Fps = 8f;
     public Color FallbackColor = Color.Magenta;
     public float FallbackSize = 12f;
@@ -56,20 +57,28 @@ public sealed class Animations
         return (ushort)(id + d);
     }
 
-    /// <summary>Nach dem Laden des Atlas aufrufen. Probiert Kandidatennamen der Reihe nach.</summary>
-    public void Resolve(SpriteAtlas atlas)
+    /// <summary>Nach dem Laden der Atlanten aufrufen. Probiert Kandidatennamen ("a|b") und Atlanten der Reihe nach.</summary>
+    public void Resolve(IReadOnlyList<SpriteAtlas> atlases)
     {
-        if (!atlas.Loaded) return;
         foreach (var a in _all)
         {
             foreach (var candidate in a.Name.Split('|'))
             {
-                var frames = new List<Rectangle>();
-                if (atlas.TryGet(candidate, out var single)) frames.Add(single);
-                else
-                    for (int f = 0; atlas.TryGet($"{candidate}_f{f}", out var r); f++) frames.Add(r);
-                if (frames.Count > 0) { a.Frames = frames.ToArray(); break; }
+                foreach (var atlas in atlases)
+                {
+                    var frames = new List<Rectangle>();
+                    if (atlas.TryGet(candidate, out var single)) frames.Add(single);
+                    else
+                        for (int f = 0; atlas.TryGet($"{candidate}_f{f}", out var r); f++) frames.Add(r);
+                    if (frames.Count == 0) continue;
+                    a.Frames = frames.ToArray();
+                    a.Texture = atlas.Texture;
+                    goto next;
+                }
             }
+            next:;
         }
     }
+
+    public bool Has(ushort id) => _all[id].Frames.Length > 0;
 }

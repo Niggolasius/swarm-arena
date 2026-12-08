@@ -9,6 +9,10 @@ namespace SwarmArena.Gameplay;
 /// </summary>
 public sealed class Tuning
 {
+    // ---- Grafik
+    public bool UseKayKit = true;         // 3D-gebackene KayKit-Figuren statt 0x72-Pixel
+    public int Hero;                      // Index in Content.HeroNames
+
     // ---- Spiel
     public float TimeScale = 1f;
     public bool Paused;
