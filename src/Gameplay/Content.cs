@@ -28,6 +28,8 @@ public static class Content
         new() { Name = "Riese",    Anim = "big_zombie_run_anim",   Color = new Color(40, 110, 40, 255),   Hp = 150, Speed = 35,  Radius = 13, Damage = 20, Xp = 15, MinWave = 4, Weight = 0, Elite = true },
     };
 
+    public static EnemyDef Elite => Enemies[^1];
+
     public static class Anims
     {
         public static ushort PlayerIdle, PlayerRun, Knife, Arrow, Orb, Floor;

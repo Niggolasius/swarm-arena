@@ -16,7 +16,9 @@ public struct Enemy
     public float Speed;
     public float Radius;
     public float Damage;
-    public float HitFlash;   // Sekunden, solange rot getintet wird
+    public float HitFlash;   // Sekunden, solange weiß geblitzt wird
+    public float Squash;     // 1 direkt nach Treffer, klingt auf 0 ab
+    public Vector2 Knock;    // Knockback-Geschwindigkeit, klingt ab
 }
 
 public struct Projectile

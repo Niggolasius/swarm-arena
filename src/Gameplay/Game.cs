@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Numerics;
 using Arch.Core;
 using Raylib_cs;
+using SwarmArena.Audio;
 using SwarmArena.Core;
 using SwarmArena.Rendering;
 
@@ -9,14 +10,15 @@ namespace SwarmArena.Gameplay;
 
 public enum GameState { Playing, Intermission, GameOver }
 
+/// <summary>Werte aus Level-ups. Basiswerte kommen aus <see cref="Tuning"/>.</summary>
 public sealed class Player
 {
-    public Vector2 Pos;
-    public float Hp, MaxHp = 100, Speed = 150, Invuln, PickupRadius = 60;
-    public float DamageMult = 1, AttackSpeedMult = 1;
+    public Vector2 Pos, Facing = new(0, 1);
+    public float Hp, Invuln, HurtFlash;
+    public float DamageMult = 1, AttackSpeedMult = 1, SpeedMult = 1, PickupMult = 1, BonusHp;
     public int ExtraProjectiles, ExtraPierce;
     public int Level = 1, Xp, XpToNext = 12, PendingLevelUps;
-    public bool Moving, FlipX;
+    public bool Moving;
     public const float Radius = 6;
 }
 
@@ -26,14 +28,17 @@ public sealed class Player
 /// </summary>
 public sealed class Game : IDisposable
 {
-    public const float ArenaW = 3000, ArenaH = 3000;
+    public const float MaxArena = 8000f;
     private const int MaxNeighborChecks = 16;   // max. Überlappungen pro Gegner
     private const int MaxNeighborScans = 64;    // max. geprüfte Kandidaten pro Gegner (dichte Klumpen)
     private const int MaxOrbs = 6000;
-    private const int MaxEnemies = 60000;
+    public const int MaxEnemiesHard = 100000;
+    private const int MaxKillFxPerFrame = 60;   // volle Todeseffekte pro Frame, Rest nur Partikel-light
+    private const int MaxHitFxPerFrame = 80;
 
+    public readonly Tuning T = new();
     private readonly World _world = World.Create();
-    private readonly SpatialGrid _grid = new(ArenaW, ArenaH, 32);
+    private readonly SpatialGrid _grid = new(MaxArena, MaxArena, 32);
     private readonly QueryDescription _enemyQ = new QueryDescription().WithAll<Position, Velocity, Enemy, Sprite>();
     private readonly QueryDescription _projQ = new QueryDescription().WithAll<Position, Velocity, Projectile, Sprite>();
     private readonly QueryDescription _orbQ = new QueryDescription().WithAll<Position, XpOrb, Sprite>();
@@ -41,14 +46,16 @@ public sealed class Game : IDisposable
     // SoA-Snapshot der Gegner, Index = Iterationsreihenfolge im Frame
     private Vector2[] _ePos = new Vector2[4096];
     private Vector2[] _ePush = new Vector2[4096];
+    private Vector2[] _eKnock = new Vector2[4096];
     private float[] _eRad = new float[4096];
     private float[] _eHp = new float[4096];
     private float[] _eDmg = new float[4096];
+    private byte[] _eCrit = new byte[4096];
     private Entity[] _eEnt = new Entity[4096];
     private Vector2[] _sPos = new Vector2[4096];   // zellensortierte Kopie für Separation
     private float[] _sRad = new float[4096];
-    private readonly Action<int> _separateRow;
     private int _eCount;
+    private readonly Action<int> _separateRow;
 
     private readonly List<Entity> _toDestroy = new(8192);
     private readonly List<(Vector2 Pos, int Xp)> _orbSpawns = new(8192);
@@ -56,70 +63,163 @@ public sealed class Game : IDisposable
     private readonly Random _rng = new(1234);
     private readonly SpriteAtlas _atlas = new();
     private readonly Animations _anims = new();
+    private readonly Effects _fx = new();
+    private readonly Sfx _sfx;
     private readonly Hud _hud;
+    private Shader _flashShader;
+    private bool _flashShaderOk;
 
     public Player Player { get; private set; } = new();
     public readonly List<Weapon> Weapons = new(6);
     public GameState State;
     public int Wave;
     public float WaveTime, WaveDuration, Intermission;
-    private float _spawnAccumulator;
-    private float _time;
+    private float _spawnAccumulator, _time, _pickupCombo, _pickupComboTimer;
+    private int _killFxThisFrame, _hitFxThisFrame;
 
-    // Debug/Stress
     public bool StressMode;
-    public int StressTarget = 20000;
-    public bool RenderEnemies = true, Separation = true;
-    public int EnemyCount, ProjectileCount, OrbCount;
+    public int EnemyCount, ProjectileCount, OrbCount, KillsTotal;
+    public int ParticleCount => _fx.ParticleCount;
+    public int CorpseCount => _fx.CorpseCount;
     public double SimMs, DrawMs;
     private readonly Stopwatch _sw = new();
+    private bool _stepOnce;
+
+    // Kamera
+    public Camera2D Camera;
+    private Vector2 _camPos;
+    public bool PointerOverUi;   // vom Panel gesetzt
+    public int UiLeft;           // Breite des offenen Panels, HUD rückt nach rechts
 
     public LevelUpChoice LevelUp { get; }
+    public string AtlasStatus => _atlas.Status;
+    public float ArenaW => T.ArenaSize;
+    public float ArenaH => T.ArenaSize;
 
-    public Game(string assetsDir)
+    public Game(string assetsDir, bool loadTuning = true)
     {
         _separateRow = SeparateRow;   // Delegate einmal anlegen, nicht pro Frame
+        if (loadTuning) T.Load();
         Content.Register(_anims);
         _atlas.LoadFromFolder(assetsDir);
         _anims.Resolve(_atlas);
-        _hud = new Hud(this, _atlas.Status);
+        _sfx = new Sfx();
+        _hud = new Hud(this);
         LevelUp = new LevelUpChoice(this, _rng);
+        _flashShader = Raylib.LoadShaderFromMemory(null, FlashFs);
+        _flashShaderOk = Raylib.IsShaderValid(_flashShader);
         Reset();
     }
+
+    // Weiße Silhouette: Farbe = Weiß, Alpha = Textur-Alpha × Vertex-Alpha
+    private const string FlashFs = """
+        #version 330
+        in vec2 fragTexCoord;
+        in vec4 fragColor;
+        uniform sampler2D texture0;
+        out vec4 finalColor;
+        void main() {
+            vec4 t = texture(texture0, fragTexCoord);
+            finalColor = vec4(1.0, 1.0, 1.0, t.a * fragColor.a);
+        }
+        """;
 
     public void Reset()
     {
         _world.Clear();
+        _fx.Clear();
         Player = new Player { Pos = new Vector2(ArenaW / 2, ArenaH / 2) };
-        Player.Hp = Player.MaxHp;
+        Player.Hp = MaxHp;
+        _camPos = Player.Pos;
         Weapons.Clear();
         Weapons.Add(Weapon.Knife());
         Wave = 0;
+        KillsTotal = 0;
         StartNextWave();
     }
+
+    public float MaxHp => T.PlayerMaxHp + Player.BonusHp;
 
     private void StartNextWave()
     {
         Wave++;
         WaveTime = 0;
-        WaveDuration = MathF.Min(20 + 5 * (Wave - 1), 60);
+        WaveDuration = MathF.Min(T.WaveBaseDuration + T.WaveDurationPerWave * (Wave - 1), 120);
         _spawnAccumulator = 0;
         State = GameState.Playing;
     }
 
+    // ------------------------------------------------------------------ Debug-Aktionen (Panel)
+
+    public void SetStressMode(bool on)
+    {
+        StressMode = on;
+        if (!on) _world.Destroy(in _enemyQ);
+    }
+
+    public void KillAllEnemies()
+    {
+        // Echte Tode mit allen Effekten: jedem Gegner tödlichen Schaden geben
+        foreach (ref var chunk in _world.Query(in _enemyQ))
+        {
+            var en = chunk.GetSpan<Enemy>();
+            for (int k = 0; k < chunk.Count; k++) { en[k].Hp = -1; }
+        }
+    }
+
+    public void ClearEnemies() => _world.Destroy(in _enemyQ);
+    public void ClearEffects() => _fx.Clear();
+    public void SkipWave() { if (State == GameState.Playing) EndWave(); }
+    public void GiveLevel() { Player.PendingLevelUps++; Player.Level++; }
+    public void Heal() => Player.Hp = MaxHp;
+    public void Step() => _stepOnce = true;
+
+    public void SpawnRing(int count, float radius)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            float a = i / (float)count * MathF.Tau;
+            var p = Player.Pos + new Vector2(MathF.Cos(a), MathF.Sin(a)) * (radius + _rng.NextSingle() * 40f);
+            SpawnEnemy(PickEnemy(T.BrushType), ClampArena(p));
+        }
+    }
+
+    public void SpawnAt(Vector2 center, int count, float radius, int type)
+    {
+        for (int i = 0; i < count && EnemyCount + i < MaxEnemiesHard; i++)
+        {
+            float a = _rng.NextSingle() * MathF.Tau, r = MathF.Sqrt(_rng.NextSingle()) * radius;
+            SpawnEnemy(PickEnemy(type), ClampArena(center + new Vector2(MathF.Cos(a), MathF.Sin(a)) * r));
+        }
+    }
+
     // ------------------------------------------------------------------ Update
 
-    public void Update(float dt)
+    public void Update(float realDt)
     {
         _sw.Restart();
+        _sfx.BeginFrame();
+        _killFxThisFrame = _hitFxThisFrame = 0;
+        HandleInput(realDt);
+
+        bool paused = T.Paused && !_stepOnce;
+        float dt = paused ? 0f : (_stepOnce ? 1f / 60f : realDt * T.TimeScale);
+        _stepOnce = false;
+
+        if (dt > 0f) Simulate(dt);
+        UpdateCamera(realDt);
+
+        SimMs = _sw.Elapsed.TotalMilliseconds;
+    }
+
+    private void Simulate(float dt)
+    {
         _time += dt;
-        HandleDebugKeys();
 
         if (State == GameState.GameOver)
         {
-            if (Raylib.IsKeyPressed(KeyboardKey.R)) Reset();
+            _fx.Update(dt);
             CountEntities();
-            SimMs = _sw.Elapsed.TotalMilliseconds;
             return;
         }
 
@@ -133,34 +233,72 @@ public sealed class Game : IDisposable
         if (State == GameState.Playing) UpdateSpawner(dt);
 
         GatherEnemies();
-        if (Separation) ComputeSeparation();
+        if (T.Separation) ComputeSeparation();
         UpdateProjectiles(dt);
         WritebackEnemies(dt);
         if (State == GameState.Playing) UpdateWeapons(dt);
         UpdateOrbs(dt);
         ApplyStructuralChanges();
+        _fx.Update(dt);
         CountEntities();
 
-        if (State == GameState.Playing && !StressMode && (WaveTime += dt) >= WaveDuration) EndWave();
-
-        SimMs = _sw.Elapsed.TotalMilliseconds;
+        if (State == GameState.Playing && !StressMode && !T.Sandbox && (WaveTime += dt) >= WaveDuration) EndWave();
     }
 
-    private void HandleDebugKeys()
+    private void HandleInput(float realDt)
     {
         if (Raylib.IsKeyPressed(KeyboardKey.F1)) SetStressMode(!StressMode);
-        if (Raylib.IsKeyPressed(KeyboardKey.F2)) RenderEnemies = !RenderEnemies;
-        if (Raylib.IsKeyPressed(KeyboardKey.F3)) Separation = !Separation;
+        if (Raylib.IsKeyPressed(KeyboardKey.F2)) T.RenderEnemies = !T.RenderEnemies;
+        if (Raylib.IsKeyPressed(KeyboardKey.F3)) T.Separation = !T.Separation;
+        if (Raylib.IsKeyPressed(KeyboardKey.P)) T.Paused = !T.Paused;
+        if (Raylib.IsKeyPressed(KeyboardKey.Period)) Step();
+        if (Raylib.IsKeyPressed(KeyboardKey.K)) KillAllEnemies();
+        if (Raylib.IsKeyPressed(KeyboardKey.C)) T.FollowPlayer = !T.FollowPlayer;
+        if (Raylib.IsKeyPressed(KeyboardKey.H)) T.ShowHud = !T.ShowHud;
+        if (State == GameState.GameOver && Raylib.IsKeyPressed(KeyboardKey.R)) Reset();
         if (Raylib.IsKeyPressed(KeyboardKey.PageUp) || Raylib.IsKeyPressed(KeyboardKey.KpAdd))
-            StressTarget = Math.Min(StressTarget + 5000, MaxEnemies);
+            T.StressTarget = Math.Min(T.StressTarget + 5000, MaxEnemiesHard);
         if (Raylib.IsKeyPressed(KeyboardKey.PageDown) || Raylib.IsKeyPressed(KeyboardKey.KpSubtract))
-            StressTarget = Math.Max(StressTarget - 5000, 0);
+            T.StressTarget = Math.Max(T.StressTarget - 5000, 0);
+
+        if (PointerOverUi) return;
+
+        // Zoom am Mauszeiger
+        float wheel = Raylib.GetMouseWheelMove();
+        if (wheel != 0)
+        {
+            var before = Raylib.GetScreenToWorld2D(Raylib.GetMousePosition(), Camera);
+            T.Zoom = Math.Clamp(T.Zoom * MathF.Pow(1.15f, wheel), 0.1f, 12f);
+            if (!T.FollowPlayer)
+            {
+                Camera.Zoom = T.Zoom;
+                var after = Raylib.GetScreenToWorld2D(Raylib.GetMousePosition(), Camera);
+                _camPos += before - after;
+            }
+        }
+
+        // Kamera ziehen (rechte/mittlere Maustaste) → freie Kamera
+        if (Raylib.IsMouseButtonDown(MouseButton.Right) || Raylib.IsMouseButtonDown(MouseButton.Middle))
+        {
+            var d = Raylib.GetMouseDelta();
+            if (d != Vector2.Zero) { T.FollowPlayer = false; _camPos -= d / Camera.Zoom; }
+        }
+
+        // Spawn-Pinsel: Linksklick, mit Shift gedrückt halten = Dauerfeuer
+        bool shift = Raylib.IsKeyDown(KeyboardKey.LeftShift) || Raylib.IsKeyDown(KeyboardKey.RightShift);
+        if (Raylib.IsMouseButtonPressed(MouseButton.Left) || (shift && Raylib.IsMouseButtonDown(MouseButton.Left)))
+        {
+            var world = Raylib.GetScreenToWorld2D(Raylib.GetMousePosition(), Camera);
+            int n = shift ? Math.Max(1, (int)(T.BrushCount * realDt * 10f)) : T.BrushCount;
+            SpawnAt(world, n, T.BrushRadius, T.BrushType);
+        }
     }
 
-    public void SetStressMode(bool on)
+    private void UpdateCamera(float realDt)
     {
-        StressMode = on;
-        if (!on) _world.Destroy(in _enemyQ);
+        if (T.FollowPlayer)
+            _camPos = Vector2.Lerp(_camPos, Player.Pos, 1f - MathF.Exp(-12f * realDt));
+        Camera = new Camera2D(new Vector2(Raylib.GetScreenWidth() / 2f, Raylib.GetScreenHeight() / 2f), _camPos, 0f, T.Zoom);
     }
 
     private void EndWave()
@@ -183,38 +321,50 @@ public sealed class Game : IDisposable
         if (p.Moving)
         {
             dir = Vector2.Normalize(dir);
-            p.Pos += dir * p.Speed * dt;
-            if (dir.X != 0) p.FlipX = dir.X < 0;
+            p.Pos += dir * T.PlayerSpeed * p.SpeedMult * dt;
+            p.Facing = dir;
         }
         p.Pos = Vector2.Clamp(p.Pos, new Vector2(16), new Vector2(ArenaW - 16, ArenaH - 16));
+        if (p.Hp > MaxHp) p.Hp = MaxHp;
         if (p.Invuln > 0) p.Invuln -= dt;
+        if (p.HurtFlash > 0) p.HurtFlash -= dt;
+        if ((_pickupComboTimer -= dt) <= 0) _pickupCombo = 0;
     }
 
     private void UpdateSpawner(float dt)
     {
         if (StressMode)
         {
-            int missing = Math.Min(StressTarget - EnemyCount, 5000); // max. 5000 pro Frame
-            for (int i = 0; i < missing; i++) SpawnEnemy(PickEnemy(), RandomSpawnPos(200));
+            int missing = Math.Min(T.StressTarget - EnemyCount, 5000); // max. 5000 pro Frame
+            for (int i = 0; i < missing; i++) SpawnEnemy(PickEnemy(-1), RandomSpawnPos(200));
             return;
         }
+        if (T.Sandbox) return;
 
-        float ramp = 0.5f + WaveTime / WaveDuration;                // 0.5x → 1.5x innerhalb der Welle
-        float rate = (3f + 2.5f * Wave) * ramp;                      // Gegner pro Sekunde
+        float ramp = 0.5f + WaveTime / WaveDuration;                         // 0.5x → 1.5x innerhalb der Welle
+        float rate = (T.SpawnBase + T.SpawnPerWave * (Wave - 1)) * ramp * T.SpawnRateMult;
         _spawnAccumulator += rate * dt;
-        while (_spawnAccumulator >= 1f)
+        while (_spawnAccumulator >= 1f && EnemyCount < T.MaxEnemies)
         {
-            _spawnAccumulator -= 1f;
-            var def = Wave >= 4 && _rng.NextSingle() < 0.02f ? Content.Enemies[^1] : PickEnemy();
-            SpawnEnemy(def, RandomSpawnPos(280));
+            _spawnAccumulator -= T.SpawnGroupSize;
+            var center = RandomSpawnPos(T.SpawnMinDistance);
+            for (int g = 0; g < T.SpawnGroupSize; g++)
+            {
+                var def = Wave >= 4 && _rng.NextSingle() < T.EliteChance ? Content.Elite : PickEnemy(-1);
+                var off = new Vector2(_rng.NextSingle() - 0.5f, _rng.NextSingle() - 0.5f) * (12f * MathF.Sqrt(T.SpawnGroupSize));
+                SpawnEnemy(def, ClampArena(center + off));
+            }
         }
+        if (_spawnAccumulator > 1f) _spawnAccumulator = 1f;   // kein Nachhol-Schwall wenn am Deckel
     }
 
-    private EnemyDef PickEnemy()
+    /// <summary>type -1 = gewichtet nach Welle, sonst fester Index in Content.Enemies.</summary>
+    private EnemyDef PickEnemy(int type)
     {
-        int wave = StressMode ? 99 : Wave, total = 0;
+        if (type >= 0 && type < Content.Enemies.Length) return Content.Enemies[type];
+        int wave = StressMode || T.Sandbox || type == -2 ? 99 : Wave, total = 0;
         foreach (var e in Content.Enemies) if (!e.Elite && e.MinWave <= wave) total += e.Weight;
-        int roll = _rng.Next(total);
+        int roll = _rng.Next(Math.Max(total, 1));
         foreach (var e in Content.Enemies)
         {
             if (e.Elite || e.MinWave > wave) continue;
@@ -222,6 +372,8 @@ public sealed class Game : IDisposable
         }
         return Content.Enemies[0];
     }
+
+    private Vector2 ClampArena(Vector2 p) => Vector2.Clamp(p, new Vector2(16), new Vector2(ArenaW - 16, ArenaH - 16));
 
     private Vector2 RandomSpawnPos(float minDistToPlayer)
     {
@@ -231,19 +383,18 @@ public sealed class Game : IDisposable
             if (Vector2.DistanceSquared(p, Player.Pos) >= minDistToPlayer * minDistToPlayer) return p;
         }
         float a = _rng.NextSingle() * MathF.Tau;
-        var fallback = Player.Pos + new Vector2(MathF.Cos(a), MathF.Sin(a)) * minDistToPlayer;
-        return Vector2.Clamp(fallback, new Vector2(16), new Vector2(ArenaW - 16, ArenaH - 16));
+        return ClampArena(Player.Pos + new Vector2(MathF.Cos(a), MathF.Sin(a)) * minDistToPlayer);
     }
 
     private void SpawnEnemy(EnemyDef def, Vector2 pos)
     {
         int idx = Array.IndexOf(Content.Enemies, def);
-        float hpScale = StressMode ? 1f : 1f + 0.25f * (Wave - 1);
+        float hpScale = T.EnemyHpMult * (StressMode || T.Sandbox ? 1f : 1f + T.EnemyHpPerWave * (Wave - 1));
         _world.Create(
             new Position(pos),
             new Velocity(Vector2.Zero),
             new Enemy { Type = (byte)idx, Hp = def.Hp * hpScale, Speed = def.Speed * (0.9f + 0.2f * _rng.NextSingle()), Radius = def.Radius, Damage = def.Damage },
-            new Sprite { Anim = def.AnimId, AnimOffset = _rng.NextSingle() * 4f });
+            new Sprite { Anim = def.AnimId, AnimOffset = _rng.NextSingle() * 8f });
     }
 
     // ---- Gegner: Snapshot → Grid → Separation → Treffer → Rückschreiben
@@ -269,6 +420,8 @@ public sealed class Game : IDisposable
         _eCount = i;
         Array.Clear(_eDmg, 0, i);
         Array.Clear(_ePush, 0, i);
+        Array.Clear(_eKnock, 0, i);
+        Array.Clear(_eCrit, 0, i);
         _grid.Build(new ReadOnlySpan<Vector2>(_ePos, 0, i));
     }
 
@@ -278,6 +431,8 @@ public sealed class Game : IDisposable
         int cap = Math.Max(n, _ePos.Length * 2);
         Array.Resize(ref _ePos, cap); Array.Resize(ref _ePush, cap); Array.Resize(ref _eRad, cap);
         Array.Resize(ref _eHp, cap); Array.Resize(ref _eDmg, cap); Array.Resize(ref _eEnt, cap);
+        Array.Resize(ref _eKnock, cap); Array.Resize(ref _eCrit, cap);
+        _sPos = new Vector2[cap]; _sRad = new float[cap];
     }
 
     /// <summary>
@@ -287,7 +442,6 @@ public sealed class Game : IDisposable
     private void ComputeSeparation()
     {
         var items = _grid.Items;
-        if (_sPos.Length < _eCount) { _sPos = new Vector2[_ePos.Length]; _sRad = new float[_ePos.Length]; }
         for (int s = 0; s < _eCount; s++)
         {
             int i = items[s];
@@ -359,15 +513,16 @@ public sealed class Game : IDisposable
                     _toDestroy.Add(ents[k]);
                     continue;
                 }
-                if (HitEnemies(ref pr, p)) _toDestroy.Add(ents[k]);
+                if (HitEnemies(ref pr, p, vel[k].Value)) _toDestroy.Add(ents[k]);
             }
         }
     }
 
     /// <returns>true, wenn das Projektil verbraucht ist.</returns>
-    private bool HitEnemies(ref Projectile pr, Vector2 p)
+    private bool HitEnemies(ref Projectile pr, Vector2 p, Vector2 vel)
     {
         int cx = _grid.CellX(p.X), cy = _grid.CellY(p.Y);
+        float radius = pr.Radius * T.ProjectileScale;
         for (int y = Math.Max(cy - 1, 0); y <= Math.Min(cy + 1, _grid.Rows - 1); y++)
         for (int x = Math.Max(cx - 1, 0); x <= Math.Min(cx + 1, _grid.Cols - 1); x++)
         {
@@ -375,20 +530,40 @@ public sealed class Game : IDisposable
             {
                 if (_eHp[j] - _eDmg[j] <= 0) continue;                 // in diesem Frame schon tot
                 if (_eEnt[j] == pr.LastHit) continue;                  // Durchschlag: nicht zweimal denselben
-                float min = pr.Radius + _eRad[j];
+                float min = radius + _eRad[j];
                 if (Vector2.DistanceSquared(p, _ePos[j]) >= min * min) continue;
-                _eDmg[j] += pr.Damage;
+
+                bool crit = _rng.NextSingle() < T.CritChance;
+                float dmg = pr.Damage * (crit ? T.CritMult : 1f);
+                _eDmg[j] += dmg;
+                var dir = vel.LengthSquared() > 0 ? Vector2.Normalize(vel) : Vector2.UnitX;
+                _eKnock[j] += dir * T.Knockback * (crit ? 1.8f : 1f);
+                if (crit) _eCrit[j] = 1;
                 pr.LastHit = _eEnt[j];
+                OnHit(_ePos[j], dir, dmg, crit, _eHp[j] - _eDmg[j] <= 0);
                 if (--pr.Pierce < 0) return true;
             }
         }
         return false;
     }
 
+    private void OnHit(Vector2 pos, Vector2 dir, float dmg, bool crit, bool lethal)
+    {
+        if (_hitFxThisFrame++ >= MaxHitFxPerFrame) return;
+        _fx.Burst(pos - dir * 4f, dir, T.SparksPerHit * (crit ? 2 : 1), T.ParticleSpeed * 0.9f, 0.16f, T.ParticleSize * 0.8f,
+                  crit ? new Color(255, 220, 80, 255) : new Color(255, 245, 210, 255), 70f);
+        if (T.DamageNumbers) _fx.Number(pos, dmg, crit ? (byte)2 : lethal ? (byte)1 : (byte)0);
+        if (!lethal && T.Sound) _sfx.Play(crit ? SfxId.Crit : SfxId.Hit, T.Volume * (crit ? 0.8f : 0.45f), 1f, T.PitchVariance);
+    }
+
     private void WritebackEnemies(float dt)
     {
         var player = Player;
-        bool god = StressMode;
+        bool canHurt = !StressMode && !T.GodMode && T.EnemiesDealDamage;
+        float speedMult = T.FreezeEnemies ? 0f : T.EnemySpeedMult;
+        float knockDecay = MathF.Exp(-T.KnockbackDecay * dt);
+        float sep = T.SeparationStrength;
+        float flashDecay = dt;
         int i = 0;
         foreach (ref var chunk in _world.Query(in _enemyQ))
         {
@@ -404,34 +579,70 @@ public sealed class Game : IDisposable
 
                 Vector2 toPlayer = player.Pos - p;
                 float len = toPlayer.Length();
-                Vector2 v = len > 0.001f ? toPlayer * (e.Speed / len) : Vector2.Zero;
+                Vector2 v = len > 0.001f ? toPlayer * (e.Speed * speedMult / len) : Vector2.Zero;
+                e.Knock = e.Knock * knockDecay + _eKnock[i];
+                // Solange der Knockback stark ist, läuft der Gegner nicht gegen ihn an
+                float stagger = Math.Clamp(e.Knock.Length() / 60f, 0f, 1f);
                 vel[k].Value = v;
-                p += v * dt + _ePush[i] * 0.5f;
+                p += (v * (1f - stagger) + e.Knock) * dt + _ePush[i] * sep;
                 p = Vector2.Clamp(p, new Vector2(8), new Vector2(ArenaW - 8, ArenaH - 8));
                 if (v.X != 0) spr[k].FlipX = v.X < 0;
 
-                if (_eDmg[i] > 0) { e.Hp -= _eDmg[i]; e.HitFlash = 0.08f; }
-                else if (e.HitFlash > 0) e.HitFlash -= dt;
+                if (_eDmg[i] > 0)
+                {
+                    e.Hp -= _eDmg[i];
+                    e.HitFlash = T.HitFlashTime;
+                    e.Squash = 1f;
+                }
+                else
+                {
+                    if (e.HitFlash > 0) e.HitFlash -= flashDecay;
+                    if (e.Squash > 0) e.Squash = MathF.Max(0, e.Squash - dt * 7f);
+                }
 
                 if (e.Hp <= 0)
                 {
                     _toDestroy.Add(ents[k]);
                     _orbSpawns.Add((p, Content.Enemies[e.Type].Xp));
+                    OnKill(in e, in spr[k], p, e.Knock, _eCrit[i] != 0);
                     continue;
                 }
 
-                if (!god && len < e.Radius + Player.Radius + 2) DamagePlayer(e.Damage);
+                if (canHurt && len < e.Radius + Player.Radius + 2) DamagePlayer(e.Damage * T.EnemyDamageMult, -toPlayer);
             }
         }
         Debug.Assert(i == _eCount, "Iterationsreihenfolge hat sich zwischen Gather und Writeback geändert");
     }
 
-    private void DamagePlayer(float dmg)
+    private void OnKill(in Enemy e, in Sprite s, Vector2 pos, Vector2 knock, bool crit)
+    {
+        KillsTotal++;
+        var def = Content.Enemies[e.Type];
+        var dir = knock.LengthSquared() > 1f ? Vector2.Normalize(knock) : Vector2.Normalize(pos - Player.Pos + new Vector2(0.01f));
+        bool full = _killFxThisFrame++ < MaxKillFxPerFrame;
+        int particles = full ? T.ParticlesPerKill : Math.Min(3, T.ParticlesPerKill);
+        float boost = crit ? 1.5f : 1f;
+        // Hauptwolke in Schussrichtung + kleiner Ring
+        _fx.Burst(pos, dir, particles, T.ParticleSpeed * boost, T.ParticleLife, T.ParticleSize, def.Color, 100f);
+        if (full) _fx.Burst(pos, dir, particles / 3, T.ParticleSpeed * 0.5f, T.ParticleLife * 0.7f, T.ParticleSize * 0.7f, new Color(255, 250, 235, 255));
+
+        var anim = _anims[_anims.ForDirection(s.Anim, -dir)];
+        _fx.Kill(pos, dir, anim, _time * anim.Fps * T.AnimSpeedMult + s.AnimOffset, s.FlipX,
+                 crit ? Math.Max(T.DeathPieces, 2) : T.DeathPieces,
+                 T.CorpseSpeed * boost, T.CorpseUpSpeed * boost, T.CorpseSpin, T.CorpseLife);
+
+        if (full && T.Sound) _sfx.Play(SfxId.Kill, T.Volume * (crit ? 1f : 0.7f), def.Elite ? 0.7f : 1f, T.PitchVariance);
+    }
+
+    private void DamagePlayer(float dmg, Vector2 fromDir)
     {
         var p = Player;
         if (p.Invuln > 0 || State != GameState.Playing) return;
         p.Hp -= dmg;
-        p.Invuln = 0.5f;
+        p.Invuln = T.InvulnTime;
+        p.HurtFlash = 0.25f;
+        if (T.Sound) _sfx.Play(SfxId.PlayerHurt, T.Volume * 0.8f);
+        _fx.Burst(p.Pos, fromDir, 10, 180f, 0.35f, 3f, new Color(220, 40, 40, 255));
         if (p.Hp <= 0) { p.Hp = 0; State = GameState.GameOver; }
     }
 
@@ -442,27 +653,33 @@ public sealed class Game : IDisposable
         var pl = Player;
         foreach (var w in Weapons)
         {
-            w.Timer -= dt * pl.AttackSpeedMult;
+            w.Timer -= dt * pl.AttackSpeedMult * T.FireRateMult;
             if (w.Timer > 0) continue;
-            int target = FindNearestEnemy(pl.Pos, w.Range);
+            float range = w.Range * T.RangeMult;
+            int target = FindNearestEnemy(pl.Pos, range);
             if (target < 0) { w.Timer = 0; continue; }
             w.Timer += w.Cooldown;
             if (w.Timer < 0) w.Timer = 0;
 
-            Vector2 dir = Vector2.Normalize(_ePos[target] - pl.Pos);
-            int count = w.Projectiles + pl.ExtraProjectiles;
+            Vector2 dir = Vector2.Normalize(_ePos[target] - pl.Pos + new Vector2(0.001f));
+            int count = w.Projectiles + pl.ExtraProjectiles + T.ExtraProjectiles;
             float baseAngle = MathF.Atan2(dir.Y, dir.X);
             float spread = w.SpreadDeg * (MathF.PI / 180f);
+            float speed = w.ProjectileSpeed * T.ProjectileSpeedMult;
             for (int s = 0; s < count; s++)
             {
                 float a = baseAngle + (s - (count - 1) * 0.5f) * spread;
                 var d = new Vector2(MathF.Cos(a), MathF.Sin(a));
                 _world.Create(
-                    new Position(pl.Pos),
-                    new Velocity(d * w.ProjectileSpeed),
-                    new Projectile { Damage = w.Damage * pl.DamageMult, Life = w.Life, Radius = 4, Pierce = w.Pierce + pl.ExtraPierce, LastHit = Entity.Null },
+                    new Position(pl.Pos + d * 6f),
+                    new Velocity(d * speed),
+                    new Projectile { Damage = w.Damage * pl.DamageMult * T.DamageMult, Life = range / speed * 1.15f, Radius = 4,
+                                     Pierce = w.Pierce + pl.ExtraPierce + T.ExtraPierce, LastHit = Entity.Null },
                     new Sprite { Anim = w.Anim });
             }
+            pl.Facing = dir;
+            _fx.Burst(pl.Pos + dir * 8f, dir, 3, 120f, 0.08f, 2f, new Color(255, 240, 200, 255), 40f);
+            if (T.Sound) _sfx.Play(SfxId.Shoot, T.Volume * 0.25f, 1f, T.PitchVariance);
         }
     }
 
@@ -502,7 +719,8 @@ public sealed class Game : IDisposable
     {
         var pl = Player;
         bool magnetAll = State == GameState.Intermission;
-        float pickR2 = pl.PickupRadius * pl.PickupRadius;
+        float pickR = T.PickupRadius * pl.PickupMult;
+        float pickR2 = pickR * pickR;
         foreach (ref var chunk in _world.Query(in _orbQ))
         {
             var pos = chunk.GetSpan<Position>();
@@ -513,8 +731,21 @@ public sealed class Game : IDisposable
                 ref var p = ref pos[k].Value;
                 Vector2 d = pl.Pos - p;
                 float d2 = d.LengthSquared();
-                if (d2 < 100f) { GainXp(orb[k].Value); _toDestroy.Add(ents[k]); continue; }
-                if (magnetAll || d2 < pickR2) p += d * (MathF.Max(380f, MathF.Sqrt(d2) * 4f) * dt / MathF.Sqrt(d2));
+                if (d2 < 100f)
+                {
+                    GainXp(orb[k].Value);
+                    _toDestroy.Add(ents[k]);
+                    // Pitch steigt bei schnellen Folge-Pickups
+                    _pickupCombo = MathF.Min(_pickupCombo + 1, 24);
+                    _pickupComboTimer = 0.4f;
+                    if (T.Sound) _sfx.Play(SfxId.Pickup, T.Volume * 0.3f, 1f + _pickupCombo * 0.04f);
+                    continue;
+                }
+                if (magnetAll || d2 < pickR2)
+                {
+                    float dist = MathF.Sqrt(d2);
+                    p += d * (MathF.Max(380f, dist * 4f) * dt / dist);
+                }
             }
         }
     }
@@ -529,6 +760,7 @@ public sealed class Game : IDisposable
             p.Level++;
             p.XpToNext = 12 + (p.Level - 1) * 8;
             p.PendingLevelUps++;
+            if (T.Sound) _sfx.Play(SfxId.LevelUp, T.Volume * 0.5f);
         }
     }
 
@@ -559,38 +791,41 @@ public sealed class Game : IDisposable
     public void Draw(int screenW, int screenH)
     {
         _sw.Restart();
-        float zoom = MathF.Max(1f, MathF.Round(screenH / 360f));
-        var cam = new Camera2D(new Vector2(screenW / 2f, screenH / 2f), Player.Pos, 0f, zoom);
-        Vector2 half = new Vector2(screenW, screenH) / (2f * zoom);
-        Vector2 viewMin = Player.Pos - half - new Vector2(32), viewMax = Player.Pos + half + new Vector2(32);
+        var cam = Camera;
+        Vector2 half = new Vector2(screenW, screenH) / (2f * cam.Zoom);
+        Vector2 margin = new(48);
+        Vector2 viewMin = cam.Target - half - margin, viewMax = cam.Target + half + margin;
+        float animT = _time * T.AnimSpeedMult;
 
         Raylib.ClearBackground(new Color(18, 16, 22, 255));
         Raylib.BeginMode2D(cam);
 
         DrawFloor(viewMin, viewMax);
         Raylib.DrawRectangleLinesEx(new Rectangle(0, 0, ArenaW, ArenaH), 3, new Color(120, 90, 70, 255));
+        if (T.ShowGrid) DrawGridOverlay(viewMin, viewMax);
 
+        // Schatten-Pass (Formen-Textur)
+        _fx.DrawCorpseShadows(viewMin, viewMax, T.SpriteScale);
+
+        // Atlas-Pass: Orbs, Leichen, Gegner, Projektile
         foreach (ref var chunk in _world.Query(in _orbQ))
         {
             var pos = chunk.GetSpan<Position>();
             var spr = chunk.GetSpan<Sprite>();
             for (int k = 0; k < chunk.Count; k++)
-                if (InView(pos[k].Value, viewMin, viewMax)) DrawSprite(spr[k], pos[k].Value, Color.White, 0);
+                if (InView(pos[k].Value, viewMin, viewMax)) DrawSprite(spr[k].Anim, pos[k].Value, animT, spr[k].AnimOffset, false, Color.White, 0, 1f, 1f);
         }
 
-        if (RenderEnemies)
+        _fx.DrawCorpses(_atlas, viewMin, viewMax, T.SpriteScale);
+
+        if (T.RenderEnemies)
         {
-            foreach (ref var chunk in _world.Query(in _enemyQ))
+            DrawEnemies(viewMin, viewMax, animT, flashPass: false);
+            if (_flashShaderOk)
             {
-                var pos = chunk.GetSpan<Position>();
-                var spr = chunk.GetSpan<Sprite>();
-                var en = chunk.GetSpan<Enemy>();
-                for (int k = 0; k < chunk.Count; k++)
-                {
-                    if (!InView(pos[k].Value, viewMin, viewMax)) continue;
-                    var tint = en[k].HitFlash > 0 ? new Color(255, 90, 90, 255) : Color.White;
-                    DrawSprite(spr[k], pos[k].Value, tint, 0);
-                }
+                Raylib.BeginShaderMode(_flashShader);
+                DrawEnemies(viewMin, viewMax, animT, flashPass: true);
+                Raylib.EndShaderMode();
             }
         }
 
@@ -604,41 +839,86 @@ public sealed class Game : IDisposable
                 if (!InView(pos[k].Value, viewMin, viewMax)) continue;
                 var v = vel[k].Value;
                 float rot = MathF.Atan2(v.Y, v.X) * (180f / MathF.PI) + 90f;   // Messer-Sprite zeigt nach oben
-                DrawSprite(spr[k], pos[k].Value, Color.White, rot);
+                DrawSprite(spr[k].Anim, pos[k].Value, 0, 0, false, Color.White, rot, T.ProjectileScale, T.ProjectileScale);
             }
         }
 
-        var pl = Player;
-        bool blink = pl.Invuln > 0 && ((int)(_time * 20) & 1) == 0;
-        var playerSprite = new Sprite { Anim = pl.Moving ? Content.Anims.PlayerRun : Content.Anims.PlayerIdle, FlipX = pl.FlipX };
-        DrawSprite(playerSprite, pl.Pos - new Vector2(0, 6), blink ? new Color(255, 255, 255, 90) : Color.White, 0);
+        DrawPlayer(animT);
+
+        // Formen-Pass: Partikel, Debug
+        _fx.DrawParticles(viewMin, viewMax);
+        if (T.ShowHitboxes) DrawHitboxes(viewMin, viewMax);
 
         Raylib.EndMode2D();
-        _hud.Draw(screenW, screenH);
+
+        if (T.DamageNumbers) _fx.DrawNumbers(cam, T.DamageNumberScale);
+        if (Player.HurtFlash > 0)
+            Raylib.DrawRectangle(0, 0, screenW, screenH, new Color((byte)200, (byte)0, (byte)0, (byte)(90 * Player.HurtFlash / 0.25f)));
+        if (T.ShowHud) _hud.Draw(screenW, screenH);
         DrawMs = _sw.Elapsed.TotalMilliseconds;
+    }
+
+    private void DrawEnemies(Vector2 viewMin, Vector2 viewMax, float animT, bool flashPass)
+    {
+        float bob = T.WalkBob, wobble = T.WalkWobble, sq = T.Squash * 0.35f, scale = T.SpriteScale;
+        float flashTime = MathF.Max(T.HitFlashTime, 0.0001f);
+        foreach (ref var chunk in _world.Query(in _enemyQ))
+        {
+            var pos = chunk.GetSpan<Position>();
+            var vel = chunk.GetSpan<Velocity>();
+            var spr = chunk.GetSpan<Sprite>();
+            var en = chunk.GetSpan<Enemy>();
+            for (int k = 0; k < chunk.Count; k++)
+            {
+                ref var e = ref en[k];
+                if (flashPass && e.HitFlash <= 0) continue;
+                var p = pos[k].Value;
+                if (!InView(p, viewMin, viewMax)) continue;
+
+                float phase = animT * 10f + spr[k].AnimOffset * 3f;
+                float moving = T.FreezeEnemies ? 0f : 1f;
+                var drawPos = p + new Vector2(0, -MathF.Abs(MathF.Sin(phase)) * bob * moving);
+                float rot = MathF.Sin(phase) * wobble * moving;
+                // Squash & Stretch: breit + flach beim Treffer
+                float sx = scale * (1f + sq * e.Squash), sy = scale * (1f - sq * 0.7f * e.Squash);
+                ushort anim = _anims.ForDirection(spr[k].Anim, vel[k].Value);
+                var tint = flashPass ? new Color((byte)255, (byte)255, (byte)255, (byte)(255 * Math.Clamp(e.HitFlash / flashTime, 0f, 1f))) : Color.White;
+                DrawSprite(anim, drawPos, animT, spr[k].AnimOffset, spr[k].FlipX, tint, rot, sx, sy);
+            }
+        }
+    }
+
+    private void DrawPlayer(float animT)
+    {
+        var pl = Player;
+        bool blink = pl.Invuln > 0 && ((int)(_time * 20) & 1) == 0;
+        ushort anim = _anims.ForDirection(pl.Moving ? Content.Anims.PlayerRun : Content.Anims.PlayerIdle, pl.Facing);
+        DrawSprite(anim, pl.Pos - new Vector2(0, 6), animT, 0, pl.Facing.X < 0, blink ? new Color(255, 255, 255, 90) : Color.White, 0, T.SpriteScale, T.SpriteScale);
     }
 
     private static bool InView(Vector2 p, Vector2 min, Vector2 max) =>
         p.X >= min.X && p.Y >= min.Y && p.X <= max.X && p.Y <= max.Y;
 
-    private void DrawSprite(in Sprite s, Vector2 pos, Color tint, float rotation)
+    private void DrawSprite(ushort animId, Vector2 pos, float animT, float offset, bool flip, Color tint, float rotation, float sx, float sy)
     {
-        var a = _anims[s.Anim];
+        var a = _anims[animId];
         if (a.Frames.Length > 0)
         {
-            int f = (int)(_time * a.Fps + s.AnimOffset) % a.Frames.Length;
+            int f = (int)(animT * a.Fps + offset) % a.Frames.Length;
             var src = a.Frames[f];
-            var dest = new Rectangle(pos.X, pos.Y, src.Width, src.Height);
-            var origin = new Vector2(src.Width / 2f, src.Height / 2f);
-            if (s.FlipX) src.Width = -src.Width;
+            float w = src.Width * a.Scale * sx, h = src.Height * a.Scale * sy;
+            // Füße bleiben am Boden: Ursprung unten-mittig, Position = Mitte der ungestauchten Figur
+            float h0 = src.Height * a.Scale * T.SpriteScale;
+            var dest = new Rectangle(pos.X, pos.Y + h0 * 0.5f, w, h);
+            var origin = new Vector2(w / 2f, h);
+            if (flip && a.Directions == 1) src.Width = -src.Width;
             Raylib.DrawTexturePro(_atlas.Texture, src, dest, origin, rotation, tint);
         }
         else
         {
-            float sz = a.FallbackSize;
-            var c = tint.R == 255 && tint.G == 255 && tint.B == 255 ? a.FallbackColor : tint;
-            c.A = tint.A;
-            Raylib.DrawRectangleV(pos - new Vector2(sz / 2), new Vector2(sz, sz), c);
+            float w = a.FallbackSize * sx, h = a.FallbackSize * sy;
+            var c = tint.R == 255 && tint.G == 255 && tint.B == 255 && tint.A == 255 ? a.FallbackColor : tint;
+            Raylib.DrawRectanglePro(new Rectangle(pos.X, pos.Y, w, h), new Vector2(w / 2, h / 2), rotation, c);
         }
     }
 
@@ -647,9 +927,11 @@ public sealed class Game : IDisposable
         var floor = _anims[Content.Anims.Floor];
         int x0 = Math.Max(0, (int)(viewMin.X / 16)), y0 = Math.Max(0, (int)(viewMin.Y / 16));
         int x1 = Math.Min((int)(ArenaW / 16), (int)(viewMax.X / 16) + 1), y1 = Math.Min((int)(ArenaH / 16), (int)(viewMax.Y / 16) + 1);
-        if (floor.Frames.Length == 0)
+        long tiles = (long)(x1 - x0) * (y1 - y0);
+        if (floor.Frames.Length == 0 || tiles > 40000)   // weit rausgezoomt: einfarbig statt zehntausender Kacheln
         {
-            Raylib.DrawRectangleRec(new Rectangle(0, 0, ArenaW, ArenaH), floor.FallbackColor);
+            Raylib.DrawRectangleRec(new Rectangle(0, 0, ArenaW, ArenaH), new Color(48, 42, 52, 255));
+            if (tiles > 40000) return;
             var line = new Color(55, 50, 62, 255);
             for (int x = x0 - x0 % 4; x <= x1; x += 4) Raylib.DrawLineV(new Vector2(x * 16, y0 * 16), new Vector2(x * 16, y1 * 16), line);
             for (int y = y0 - y0 % 4; y <= y1; y += 4) Raylib.DrawLineV(new Vector2(x0 * 16, y * 16), new Vector2(x1 * 16, y * 16), line);
@@ -661,8 +943,35 @@ public sealed class Game : IDisposable
             Raylib.DrawTextureRec(_atlas.Texture, src, new Vector2(x * 16, y * 16), Color.White);
     }
 
+    private void DrawGridOverlay(Vector2 viewMin, Vector2 viewMax)
+    {
+        float cs = _grid.CellSize;
+        var c = new Color(0, 255, 120, 40);
+        float x0 = MathF.Max(0, MathF.Floor(viewMin.X / cs) * cs), y0 = MathF.Max(0, MathF.Floor(viewMin.Y / cs) * cs);
+        float x1 = MathF.Min(ArenaW, viewMax.X), y1 = MathF.Min(ArenaH, viewMax.Y);
+        if ((x1 - x0) / cs * ((y1 - y0) / cs) > 20000) return;
+        for (float x = x0; x <= x1; x += cs) Raylib.DrawLineV(new Vector2(x, y0), new Vector2(x, y1), c);
+        for (float y = y0; y <= y1; y += cs) Raylib.DrawLineV(new Vector2(x0, y), new Vector2(x1, y), c);
+    }
+
+    private void DrawHitboxes(Vector2 viewMin, Vector2 viewMax)
+    {
+        foreach (ref var chunk in _world.Query(in _enemyQ))
+        {
+            var pos = chunk.GetSpan<Position>();
+            var en = chunk.GetSpan<Enemy>();
+            for (int k = 0; k < chunk.Count; k++)
+                if (InView(pos[k].Value, viewMin, viewMax)) Raylib.DrawCircleLinesV(pos[k].Value, en[k].Radius, new Color(255, 80, 80, 200));
+        }
+        Raylib.DrawCircleLinesV(Player.Pos, Player.Radius, Color.Green);
+        Raylib.DrawCircleLinesV(Player.Pos, T.PickupRadius * Player.PickupMult, new Color(90, 200, 255, 120));
+        if (Weapons.Count > 0) Raylib.DrawCircleLinesV(Player.Pos, Weapons[0].Range * T.RangeMult, new Color(255, 220, 80, 90));
+    }
+
     public void Dispose()
     {
+        if (_flashShaderOk) Raylib.UnloadShader(_flashShader);
+        _sfx.Dispose();
         _atlas.Dispose();
         _world.Dispose();
     }

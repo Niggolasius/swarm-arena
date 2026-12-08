@@ -9,6 +9,11 @@ public sealed class Animation
     public float Fps = 8f;
     public Color FallbackColor = Color.Magenta;
     public float FallbackSize = 12f;
+    /// <summary>1 = ein Bildsatz, gespiegelt für links. 8 = acht Richtungsvarianten
+    /// als aufeinanderfolgende IDs (0 = Süden/zur Kamera, dann im Uhrzeigersinn).</summary>
+    public int Directions = 1;
+    public bool Smooth;      // bilinear statt Pixel-Art (für gebackene 3D-Sprites)
+    public float Scale = 1f; // Zeichengröße relativ zur Atlas-Pixelgröße
 }
 
 /// <summary>
@@ -24,6 +29,31 @@ public sealed class Animations
     {
         _all.Add(new Animation { Name = baseName, FallbackColor = fallback, FallbackSize = fallbackSize, Fps = fps });
         return (ushort)(_all.Count - 1);
+    }
+
+    /// <summary>Registriert "{base}_d0" … "{base}_d7" als 8 aufeinanderfolgende IDs, gibt die erste zurück.</summary>
+    public ushort RegisterDirectional(string baseName, Color fallback, float fallbackSize, float fps, float scale)
+    {
+        ushort first = 0;
+        for (int d = 0; d < 8; d++)
+        {
+            var id = Register($"{baseName}_d{d}", fallback, fallbackSize, fps);
+            _all[id].Directions = 8;
+            _all[id].Smooth = true;
+            _all[id].Scale = scale;
+            if (d == 0) first = id;
+        }
+        return first;
+    }
+
+    /// <summary>Wählt bei Richtungs-Animationen die passende Variante zur Blickrichtung.</summary>
+    public ushort ForDirection(ushort id, System.Numerics.Vector2 facing)
+    {
+        if (_all[id].Directions != 8 || facing == System.Numerics.Vector2.Zero) return id;
+        // 0 = nach unten (+Y), im Uhrzeigersinn aus Kamerasicht: 1 = unten-links, 2 = links, ...
+        float a = MathF.Atan2(-facing.X, facing.Y);              // 0 bei +Y
+        int d = ((int)MathF.Round(a / (MathF.PI / 4f)) + 8) % 8;
+        return (ushort)(id + d);
     }
 
     /// <summary>Nach dem Laden des Atlas aufrufen. Probiert Kandidatennamen der Reihe nach.</summary>

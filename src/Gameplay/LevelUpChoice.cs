@@ -14,9 +14,9 @@ public sealed class LevelUpChoice
         new("+20% Angriffstempo",     _ => true, g => g.Player.AttackSpeedMult += 0.20f),
         new("+1 Projektil",           _ => true, g => g.Player.ExtraProjectiles++),
         new("+1 Durchschlag",         _ => true, g => g.Player.ExtraPierce++),
-        new("+12% Lauftempo",         _ => true, g => g.Player.Speed *= 1.12f),
-        new("+25 Max-HP und heilen",  _ => true, g => { g.Player.MaxHp += 25; g.Player.Hp = g.Player.MaxHp; }),
-        new("+40% Sammelradius",      _ => true, g => g.Player.PickupRadius *= 1.4f),
+        new("+12% Lauftempo",         _ => true, g => g.Player.SpeedMult *= 1.12f),
+        new("+25 Max-HP und heilen",  _ => true, g => { g.Player.BonusHp += 25; g.Player.Hp = g.MaxHp; }),
+        new("+40% Sammelradius",      _ => true, g => g.Player.PickupMult *= 1.4f),
         new("Neue Waffe: Bogen",      g => g.Weapons.Count < 6, g => g.Weapons.Add(Weapon.Bow())),
         new("Neue Waffe: Wurfmesser", g => g.Weapons.Count < 6, g => g.Weapons.Add(Weapon.Knife())),
     };

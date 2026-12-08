@@ -1,5 +1,6 @@
 using Raylib_cs;
 using SwarmArena.Gameplay;
+using SwarmArena.UI;
 
 namespace SwarmArena;
 
@@ -19,27 +20,42 @@ public static class Program
         Raylib.SetConfigFlags(ConfigFlags.ResizableWindow | ConfigFlags.Msaa4xHint);
         Raylib.InitWindow(1280, 720, "Swarm Arena (Prototyp)");
         Raylib.SetExitKey(KeyboardKey.Null);
+        Raylib.SetWindowState(ConfigFlags.MaximizedWindow);
         bool capped = false;
 
-        using var game = new Game(Path.Combine(AppContext.BaseDirectory, "assets"));
-        if (bench > 0) { game.StressTarget = bench; game.SetStressMode(true); }
-        if (args.Contains("--nosep")) game.Separation = false;
+        using var game = new Game(Path.Combine(AppContext.BaseDirectory, "assets"), loadTuning: bench == 0);
+        var panel = new TuningPanel(game) { Open = bench == 0 };
+        if (bench > 0) { game.T.StressTarget = bench; game.SetStressMode(true); game.T.Sound = false; }
+        if (args.Contains("--nosep")) game.T.Separation = false;
+        if (args.Contains("--killall")) game.T.DamageMult = 50f;   // Bench mit vielen Kills/Effekten
+        bool fxDemo = args.Contains("--fxdemo");                   // Effekt-Szene für Screenshots/Tests
+        if (fxDemo)
+        {
+            game.SetStressMode(false);
+            game.T.Sandbox = true; game.T.GodMode = true; game.T.Sound = false;
+            game.T.ExtraProjectiles = 6; game.T.FireRateMult = 5f; game.T.ExtraPierce = 2;
+            game.SpawnRing(900, 140);
+            panel.Open = args.Contains("--panel");
+        }
+        int shotFrame = ArgInt(args, "--shotframe", Math.Min(300, benchFrames));
 
         int frame = 0;
         double simSum = 0, drawSum = 0, frameSum = 0;
         while (!Raylib.WindowShouldClose())
         {
             if (Raylib.IsKeyPressed(KeyboardKey.F4)) { capped = !capped; Raylib.SetTargetFPS(capped ? 60 : 0); }
-            float dt = bench > 0 ? 1f / 60f : MathF.Min(Raylib.GetFrameTime(), 1f / 20f);
+            float dt = bench > 0 || fxDemo ? 1f / 60f : MathF.Min(Raylib.GetFrameTime(), 1f / 20f);
 
+            panel.UpdateInput();
             game.Update(dt);
             Raylib.BeginDrawing();
             game.Draw(Raylib.GetScreenWidth(), Raylib.GetScreenHeight());
+            panel.Draw(Raylib.GetScreenHeight());
             Raylib.EndDrawing();
             frame++;
 
-            if (screenshot != null && frame == Math.Min(300, benchFrames)) Raylib.TakeScreenshot(screenshot);
-            if (bench > 0)
+            if (screenshot != null && frame == shotFrame) Raylib.TakeScreenshot(screenshot);
+            if (bench > 0 || fxDemo)
             {
                 if (frame > 60) { simSum += game.SimMs; drawSum += game.DrawMs; frameSum += Raylib.GetFrameTime() * 1000; }
                 if (frame >= benchFrames)
