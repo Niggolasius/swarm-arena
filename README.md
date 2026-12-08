@@ -11,7 +11,14 @@ Ziel: zehntausende Gegner ohne FPS-Einbruch.
 dotnet run -c Release
 ```
 
-Grafik: siehe [assets/README.md](assets/README.md). Ohne Assets laufen farbige Platzhalter.
+Voraussetzung: [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
+Grafik: 0x72-Atlas liegt in `assets/0x72/` (CC0), Details in [assets/README.md](assets/README.md).
+
+Windows-Build ohne installiertes .NET:
+
+```bash
+dotnet publish -c Release -r win-x64 --self-contained true -o publish/win-x64
+```
 
 ## Steuerung
 

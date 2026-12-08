@@ -3,6 +3,9 @@
 Das Spiel nutzt das **16x16 DungeonTileset II** von 0x72 (CC0, Public Domain):
 https://0x72.itch.io/dungeontileset-ii
 
+Atlas und `tile_list_v1.7` liegen bereits in `assets/0x72/`. Die Schritte unten
+brauchst du nur für eine neuere Version des Packs.
+
 ## Einrichten
 
 1. Pack auf itch.io herunterladen (Preis frei wählbar, 0 € geht).
