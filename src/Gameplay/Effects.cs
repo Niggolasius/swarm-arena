@@ -11,6 +11,33 @@ namespace SwarmArena.Gameplay;
 /// </summary>
 public sealed class Effects
 {
+    /// <summary>
+    /// Weiße, weich umrandete Ellipse (64x24) für alle Schatten. Ein Quad pro Schatten statt
+    /// DrawEllipse (36 Dreiecke) – bei tausenden Figuren der Unterschied zwischen 1 und 15 ms.
+    /// </summary>
+    public static Texture2D ShadowTex;
+
+    public static void InitShadowTex()
+    {
+        const int W = 64, H = 24;
+        var img = Raylib.GenImageColor(W, H, new Color(255, 255, 255, 0));
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
+            {
+                float dx = (x + 0.5f - W / 2f) / (W / 2f), dy = (y + 0.5f - H / 2f) / (H / 2f);
+                float d = MathF.Sqrt(dx * dx + dy * dy);
+                float a = Math.Clamp((1f - d) * 12f, 0f, 1f);   // ~1 px weicher Rand
+                if (a > 0) Raylib.ImageDrawPixel(ref img, x, y, new Color((byte)255, (byte)255, (byte)255, (byte)(255 * a)));
+            }
+        ShadowTex = Raylib.LoadTextureFromImage(img);
+        Raylib.UnloadImage(img);
+        Raylib.SetTextureFilter(ShadowTex, TextureFilter.Bilinear);
+    }
+
+    /// <summary>Schatten-Ellipse mit Mittelpunkt (cx, cy) und Halbachsen rx, ry.</summary>
+    public static void DrawShadow(float cx, float cy, float rx, float ry, Color c) =>
+        Raylib.DrawTexturePro(ShadowTex, new Rectangle(0, 0, 64, 24), new Rectangle(cx - rx, cy - ry, rx * 2, ry * 2), Vector2.Zero, 0, c);
+
     // ---- Partikel
     private const int MaxParticles = 30000;
     private readonly Vector2[] _pPos = new Vector2[MaxParticles];
@@ -206,7 +233,7 @@ public sealed class Effects
             float t = _cLife[k] / _cMaxLife[k];
             float w = MathF.Max(_cSrc[k].Width * _cScale[k], 4f) * scale * 0.7f * (1f - MathF.Min(_cZ[k], 60f) / 120f);
             byte alpha = (byte)(70 * MathF.Min(1f, t * 3f));
-            Raylib.DrawEllipse((int)p.X, (int)(p.Y + _cSrc[k].Height * _cScale[k] * 0.3f * scale), w * 0.5f, w * 0.18f, new Color((byte)0, (byte)0, (byte)0, alpha));
+            DrawShadow(p.X, p.Y + _cSrc[k].Height * _cScale[k] * 0.3f * scale, w * 0.5f, w * 0.18f, new Color((byte)0, (byte)0, (byte)0, alpha));
         }
     }
 

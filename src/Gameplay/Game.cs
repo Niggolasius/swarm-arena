@@ -109,6 +109,7 @@ public sealed class Game : IDisposable
         _hud = new Hud(this);
         LevelUp = new LevelUpChoice(this, _rng);
         _flashShader = Raylib.LoadShaderFromMemory(null, FlashFs);
+        Effects.InitShadowTex();
         _flashShaderOk = Raylib.IsShaderValid(_flashShader);
         Reset();
     }
@@ -942,7 +943,7 @@ public sealed class Game : IDisposable
                 var a = _anims[c.Anim]; if (a.Frames.Length == 0) continue;
                 var f = a.Frames[0]; float feet = c.Pos.Y + f.Height * a.Scale * scale * 0.5f;
                 float r = MathF.Max(3f, f.Width * a.Scale * scale * 0.3f);
-                Raylib.DrawEllipse((int)(c.Pos.X + 2), (int)(feet + 1), r, MathF.Max(1f, r * 0.4f), sc);
+                Effects.DrawShadow(c.Pos.X + 2, feet + 1, r, MathF.Max(1f, r * 0.4f), sc);
             }
         }
         for (int i = 0; i < n; i++)
@@ -979,7 +980,7 @@ public sealed class Game : IDisposable
         if (Content.UsingAshen && T.Shadows && _anims[anim].Frames.Length > 0)
         {
             var a = _anims[anim]; var f = a.Frames[0]; float feet = pl.Pos.Y - 6 + f.Height * a.Scale * T.SpriteScale * 0.5f, r = f.Width * a.Scale * T.SpriteScale * 0.3f;
-            Raylib.DrawEllipse((int)(pl.Pos.X + 2), (int)(feet + 1), r, MathF.Max(1f, r * 0.4f), new Color(13, 11, 16, 97));
+            Effects.DrawShadow(pl.Pos.X + 2, feet + 1, r, MathF.Max(1f, r * 0.4f), new Color(13, 11, 16, 97));
         }
         DrawSprite(anim, pl.Pos - new Vector2(0, 6), animT, 0, pl.Facing.X < 0, blink ? new Color(255, 255, 255, 90) : Color.White, 0, T.SpriteScale, T.SpriteScale);
     }

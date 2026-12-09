@@ -28,6 +28,9 @@ public static class Program
         if (bench > 0) { game.T.StressTarget = bench; game.SetStressMode(true); game.T.Sound = false; }
         if (args.Contains("--nosep")) game.T.Separation = false;
         if (args.Contains("--killall")) game.T.DamageMult = 50f;   // Bench mit vielen Kills/Effekten
+        int styleArg = ArgInt(args, "--style", -1);
+        if (styleArg >= 0) game.SetArtStyle(styleArg);
+        if (args.Contains("--noshadow")) game.T.Shadows = false;
         bool fxDemo = args.Contains("--fxdemo");                   // Effekt-Szene für Screenshots/Tests
         if (fxDemo)
         {
