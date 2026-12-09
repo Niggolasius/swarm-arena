@@ -12,7 +12,7 @@ public sealed class Tuning
     // ---- Grafik
     public int ArtStyle = 0;              // 0 = Klarschnitt (Ashen Hollow), 1 = 0x72-Pixel, 2 = KayKit-3D
     public bool Shadows = true;
-    public int Floor = 2;   // Klarschnitt-Boden, siehe Content.FloorNames           // Klarschnitt: Schatten nach unten rechts (Licht oben links)
+    public int Floor = 1;   // Klarschnitt-Boden, siehe Content.FloorNames           // Klarschnitt: Schatten nach unten rechts (Licht oben links)
     public int Hero;                      // Index in Content.HeroNames
 
     // ---- Spiel

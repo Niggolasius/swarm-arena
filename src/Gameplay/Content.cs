@@ -100,7 +100,7 @@ public static class Content
         // Böden: 1 Atlas-Pixel = 1 Sprite-Pixel (ohne Kontur gebacken), daher Maßstab 1
         for (int i = 0; i < FloorNames.Length; i++)
             Anims.AshenFloors[i] = anims.Register($"ah_floor_{i}", new Color(98, 84, 72, 255), 16, 8, 1f);
-        Anims.Floors[0] = Anims.AshenFloors[2];
+        Anims.Floors[0] = Anims.AshenFloors[1];
         Anims.Wall      = anims.Register("ah_wall",            new Color(110, 114, 140, 255), 24, 8, 0.5f);
         foreach (var e in Ashen)
             e.AnimId = anims.Register(e.Anim, e.Color, e.Radius * 2, 8, 0.5f);
