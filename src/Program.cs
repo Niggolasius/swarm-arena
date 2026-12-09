@@ -30,6 +30,8 @@ public static class Program
         if (args.Contains("--killall")) game.T.DamageMult = 50f;   // Bench mit vielen Kills/Effekten
         int styleArg = ArgInt(args, "--style", -1);
         if (styleArg >= 0) game.SetArtStyle(styleArg);
+        int floorArg = ArgInt(args, "--floor", -1);
+        if (floorArg >= 0) game.T.Floor = floorArg;
         if (args.Contains("--noshadow")) game.T.Shadows = false;
         bool fxDemo = args.Contains("--fxdemo");                   // Effekt-Szene für Screenshots/Tests
         if (fxDemo)

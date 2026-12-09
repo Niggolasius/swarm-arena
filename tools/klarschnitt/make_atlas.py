@@ -1,7 +1,8 @@
 """Baut assets/klarschnitt/klarschnitt.png + .tiles aus Nicolas' Ashen-Hollow-Sprites (Klarschnitt v2).
 Jedes Sprite-Pixel = 2x2 Atlas-Pixel, Kontur #0d0b10 = 1 Atlas-Pixel (= 1/2 Sprite-Pixel), Kreis-Dilatation wie im Original.
 Aufruf: python3 tools/klarschnitt/make_atlas.py   (braucht Pillow)"""
-import json, os, math
+import json, os, math, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE))
 D = json.load(open(os.path.join(HERE, 'sprites.json')))
@@ -91,7 +92,7 @@ def floor_a(per=396):
             if kind == 'dot': put(x, y, C[int(rnd() * len(C))])
             elif kind == 'tuft': put(x - 1, y, C[0]); put(x, y - 1, C[0]); put(x + 1, y, C[0]); put(x, y - 2, C[1]); put(x, y, C[1])
             else: put(x, y, C[0]); put(x, y - 1, C[1]); put(x, y + 1, C[1]); put(x - 1, y, C[1]); put(x + 1, y, C[1])
-    return im.resize((per * Z, per * Z), Image.NEAREST)
+    return im   # 1 px = 1 Sprite-Pixel (Boden braucht keine Kontur, Maßstab 1 im Spiel)
 
 def wall_tile():
     rows = SPR['t_wall']; im = Image.new('RGBA', (24 * Z, 24 * Z)); px = im.load()
@@ -113,7 +114,9 @@ for k in ['rat', 'slime', 'imp', 'cultist', 'shroom', 'golem', 'dummy']: items.a
 items.append(('ah_coin_f0', render(DROPS['coin_gold']))); items.append(('ah_coin_f1', render(DROPS['coin_silver'])))
 items.append(('ah_knife', render(KNIFE))); items.append(('ah_bolt', render(BOLT)))
 items.append(('ah_wall', wall_tile()))
-items.append(('ah_floor', floor_a()))
+import floors
+items.append(('ah_floor_0', floor_a()))
+for i, (_, fn) in enumerate(floors.VARIANTS): items.append((f'ah_floor_{i + 1}', fn().convert('RGBA')))
 
 # Regalpacken
 items.sort(key=lambda t: -t[1].height)

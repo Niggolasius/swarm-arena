@@ -74,7 +74,7 @@ public sealed class Effects
     private readonly byte[] _nKind = new byte[MaxNumbers];   // 0 normal, 1 Kill, 2 Krit
     private int _numberCount, _nextOverwrite;
     private const float NumberLife = 0.55f;
-    private static readonly string[] NumberStrings = BuildNumberStrings(2000);
+    private static readonly string[] NumberStrings = BuildNumberStrings(10000);
 
     private readonly Random _rng = new(99);
 
@@ -141,15 +141,40 @@ public sealed class Effects
         }
     }
 
-    public void Number(Vector2 pos, float value, byte kind)
+    /// <summary>
+    /// Schadenszahl. Liegt eine junge Zahl (jünger als mergeAge) innerhalb mergeRadius, wird addiert statt
+    /// eine neue zu stapeln: aus "3 3 3 3" wird eine wachsende "12" mit neuem Pop.
+    /// </summary>
+    public void Number(Vector2 pos, float value, byte kind, float mergeRadius, float mergeAge)
     {
+        int v = Math.Max(0, (int)MathF.Round(value));
+        if (mergeRadius > 0)
+        {
+            float r2 = mergeRadius * mergeRadius, minLife = NumberLife - mergeAge;
+            int best = -1; float bestD = r2;
+            for (int i = 0; i < _numberCount; i++)
+            {
+                if (_nLife[i] < minLife) continue;
+                float d = Vector2.DistanceSquared(_nPos[i], pos);
+                if (d < bestD) { bestD = d; best = i; }
+            }
+            if (best >= 0)
+            {
+                _nValue[best] += v;
+                _nKind[best] = Math.Max(_nKind[best], kind);
+                _nLife[best] = NumberLife;            // Pop erneut auslösen, Lebenszeit auffrischen
+                return;
+            }
+        }
         int k = _numberCount < MaxNumbers ? _numberCount++ : _nextOverwrite++ % MaxNumbers;
         _nPos[k] = pos + new Vector2((_rng.NextSingle() - 0.5f) * 18f, -8f - _rng.NextSingle() * 8f);
         _nVel[k] = new Vector2((_rng.NextSingle() - 0.5f) * 40f, -90f - 40f * _rng.NextSingle());
         _nLife[k] = NumberLife;
-        _nValue[k] = Math.Clamp((int)MathF.Round(value), 0, NumberStrings.Length - 1);
+        _nValue[k] = v;
         _nKind[k] = kind;
     }
+
+    private static string NumberText(int v) => v < NumberStrings.Length ? NumberStrings[v] : v.ToString();
 
     // ------------------------------------------------------------ Update
 
@@ -294,7 +319,7 @@ public sealed class Effects
             };
             color.A = (byte)(255 * MathF.Min(1f, _nLife[k] / 0.25f));
             var screen = Raylib.GetWorldToScreen2D(_nPos[k], cam);
-            string s = NumberStrings[_nValue[k]];
+            string s = NumberText(_nValue[k]);
             var size = Raylib.MeasureTextEx(font, s, baseSize, 1);
             var pos = screen - size / 2;
             Raylib.DrawTextEx(font, s, pos + new Vector2(2, 2), baseSize, 1, new Color((byte)0, (byte)0, (byte)0, (byte)(color.A * 0.7f)));

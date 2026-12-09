@@ -42,6 +42,7 @@ public sealed class TuningPanel
         Btn("Datei", "Alles auf Standard", () => { t.ResetToDefaults(); Status("Standardwerte gesetzt"); });
 
         _items.Add(new Choice { Group = "Grafik", Label = "Stil", Get = () => t.ArtStyle, Set = v => g.SetArtStyle(v), Options = Content.StyleNames });
+        _items.Add(new Choice { Group = "Grafik", Label = "Boden (Klarschnitt)", Get = () => t.Floor, Set = v => t.Floor = v, Options = Content.FloorNames });
         Tog("Grafik", "Schatten (Klarschnitt)", () => t.Shadows, v => t.Shadows = v);
         _items.Add(new Choice { Group = "Grafik", Label = "Held", Get = () => t.Hero, Set = v => t.Hero = v, Options = Content.HeroNames });
 
@@ -107,6 +108,8 @@ public sealed class TuningPanel
         SlI("Treffer-Gefühl", "Funken pro Treffer", () => t.SparksPerHit, v => t.SparksPerHit = v, 0, 30);
         Tog("Treffer-Gefühl", "Schadenszahlen", () => t.DamageNumbers, v => t.DamageNumbers = v);
         Sl("Treffer-Gefühl", "Zahlengröße", () => t.DamageNumberScale, v => t.DamageNumberScale = v, 0.3f, 3f);
+        Sl("Treffer-Gefühl", "Zahlen zusammenfassen (px)", () => t.NumberMergePx, v => t.NumberMergePx = v, 0f, 120f);
+        Sl("Treffer-Gefühl", "Zahlen sammeln (s)", () => t.NumberMergeTime, v => t.NumberMergeTime = v, 0.05f, 1f);
 
         SlI("Tod", "Partikel pro Kill", () => t.ParticlesPerKill, v => t.ParticlesPerKill = v, 0, 120);
         Sl("Tod", "Partikeltempo", () => t.ParticleSpeed, v => t.ParticleSpeed = v, 0f, 1000f, fmt: "0");

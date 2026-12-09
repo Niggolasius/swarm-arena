@@ -566,7 +566,7 @@ public sealed class Game : IDisposable
         if (_hitFxThisFrame++ >= MaxHitFxPerFrame) return;
         _fx.Burst(pos - dir * 4f, dir, T.SparksPerHit * (crit ? 2 : 1), T.ParticleSpeed * 0.9f, 0.16f, T.ParticleSize * 0.8f,
                   crit ? new Color(255, 220, 80, 255) : new Color(255, 245, 210, 255), 70f);
-        if (T.DamageNumbers) _fx.Number(pos, dmg, crit ? (byte)2 : lethal ? (byte)1 : (byte)0);
+        if (T.DamageNumbers) _fx.Number(pos, dmg, crit ? (byte)2 : lethal ? (byte)1 : (byte)0, T.NumberMergePx / MathF.Max(Camera.Zoom, 0.05f), T.NumberMergeTime);
         if (!lethal && T.Sound) _sfx.Play(crit ? SfxId.Crit : SfxId.Hit, T.Volume * (crit ? 0.8f : 0.45f), 1f, T.PitchVariance);
     }
 
@@ -1013,7 +1013,7 @@ public sealed class Game : IDisposable
 
     private void DrawFloor(Vector2 viewMin, Vector2 viewMax)
     {
-        var floor = _anims[Content.Anims.Floor];
+        var floor = _anims[Content.UsingAshen ? Content.Anims.AshenFloors[Math.Clamp(T.Floor, 0, Content.FloorNames.Length - 1)] : Content.Anims.Floor];
         if (Content.UsingAshen && floor.Frames.Length > 0)
         {   // Flachboden A: eine große kachelbare Fläche, am Arenarand abgeschnitten
             var fs = floor.Frames[0]; float t = fs.Width * floor.Scale;

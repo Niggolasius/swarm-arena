@@ -60,12 +60,15 @@ public static class Content
     public static EnemyDef[] Enemies { get; private set; } = Ashen;
     public static bool UsingKayKit { get; private set; }
     public static bool UsingAshen { get; private set; }
+    /// <summary>Klarschnitt-Böden (Index = Tuning.Floor). 0 = alter Flachboden A aus Ashen Hollow.</summary>
+    public static readonly string[] FloorNames = { "Flachboden A (alt)", "Moos (gedämpft)", "Staub", "Schiefer", "Asche-Moos" };
     public static EnemyDef Elite => Enemies.First(e => e.Elite);
 
     public static class Anims
     {
         public static ushort PlayerIdle, PlayerRun, Knife, Arrow, Orb, Floor, Wall;
         public static ushort[] Idle = new ushort[2], Run = new ushort[2], Knives = new ushort[2], Arrows = new ushort[2], Orbs = new ushort[2], Floors = new ushort[2];
+        public static ushort[] AshenFloors = new ushort[FloorNames.Length];
         public static ushort[] HeroIdle = Array.Empty<ushort>(), HeroRun = Array.Empty<ushort>();
     }
 
@@ -94,7 +97,10 @@ public static class Content
         Anims.Knives[0] = anims.Register("ah_knife",           new Color(210, 216, 219, 255), 4, 8, 0.5f);
         Anims.Arrows[0] = anims.Register("ah_bolt",            new Color(52, 244, 231, 255), 4, 8, 0.5f);
         Anims.Orbs[0]   = anims.Register("ah_coin",            new Color(207, 159, 48, 255), 4, 3, 0.5f);
-        Anims.Floors[0] = anims.Register("ah_floor",           new Color(70, 119, 45, 255), 16, 8, 0.5f);
+        // Böden: 1 Atlas-Pixel = 1 Sprite-Pixel (ohne Kontur gebacken), daher Maßstab 1
+        for (int i = 0; i < FloorNames.Length; i++)
+            Anims.AshenFloors[i] = anims.Register($"ah_floor_{i}", new Color(98, 84, 72, 255), 16, 8, 1f);
+        Anims.Floors[0] = Anims.AshenFloors[2];
         Anims.Wall      = anims.Register("ah_wall",            new Color(110, 114, 140, 255), 24, 8, 0.5f);
         foreach (var e in Ashen)
             e.AnimId = anims.Register(e.Anim, e.Color, e.Radius * 2, 8, 0.5f);
