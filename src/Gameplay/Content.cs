@@ -31,6 +31,18 @@ public static class Content
         new() { Name = "Riese",    Anim = "big_zombie_run_anim",   Color = new Color(40, 110, 40, 255),   Hp = 150, Speed = 35,  Radius = 13, Damage = 20, Xp = 15, MinWave = 4, Weight = 0, Elite = true },
     };
 
+    // Nicolas' Ashen-Hollow-Sprites im Klarschnitt-v2-Stil (Atlas aus tools/klarschnitt/make_atlas.py).
+    // Werte an die Swarm-Gegner angelehnt, nicht an die ARPG-Werte aus Ashen Hollow (dort halten Gegner viel mehr aus).
+    public static readonly EnemyDef[] Ashen =
+    {
+        new() { Name = "Ratte",      Anim = "ah_rat",     Color = new Color(168, 141, 87, 255),  Hp = 5,   Speed = 80,  Radius = 6,  Damage = 4,  Xp = 1,  MinWave = 1, Weight = 10 },
+        new() { Name = "Schleim",    Anim = "ah_slime",   Color = new Color(153, 186, 109, 255), Hp = 9,   Speed = 50,  Radius = 8,  Damage = 6,  Xp = 1,  MinWave = 1, Weight = 8 },
+        new() { Name = "Imp",        Anim = "ah_imp",     Color = new Color(206, 129, 110, 255), Hp = 6,   Speed = 100, Radius = 6,  Damage = 5,  Xp = 1,  MinWave = 2, Weight = 6 },
+        new() { Name = "Kultist",    Anim = "ah_cultist", Color = new Color(123, 92, 132, 255),  Hp = 14,  Speed = 55,  Radius = 7,  Damage = 8,  Xp = 2,  MinWave = 3, Weight = 6 },
+        new() { Name = "Pilzling",   Anim = "ah_shroom",  Color = new Color(206, 129, 110, 255), Hp = 30,  Speed = 40,  Radius = 9,  Damage = 12, Xp = 3,  MinWave = 4, Weight = 4 },
+        new() { Name = "Moos-Golem", Anim = "ah_golem",   Color = new Color(110, 114, 140, 255), Hp = 160, Speed = 34,  Radius = 15, Damage = 22, Xp = 15, MinWave = 4, Weight = 0, Elite = true },
+    };
+
     // KayKit Skeletons (CC0), aus 3D gebacken. Knochen-Splitter als Partikelfarbe.
     public static readonly EnemyDef[] KayKit =
     {
@@ -44,31 +56,48 @@ public static class Content
     public static readonly string[] HeroNames = { "Ritter", "Barbar", "Magierin", "Schurkin", "Waldläuferin" };
     private static readonly string[] HeroKeys = { "knight", "barbarian", "mage", "rogue", "ranger" };
 
-    public static EnemyDef[] Enemies { get; private set; } = Pixel;
+    public static readonly string[] StyleNames = { "Klarschnitt (Ashen Hollow)", "0x72 Pixel", "KayKit 3D" };
+    public static EnemyDef[] Enemies { get; private set; } = Ashen;
     public static bool UsingKayKit { get; private set; }
+    public static bool UsingAshen { get; private set; }
     public static EnemyDef Elite => Enemies.First(e => e.Elite);
 
     public static class Anims
     {
-        public static ushort PlayerIdle, PlayerRun, Knife, Arrow, Orb, Floor;
+        public static ushort PlayerIdle, PlayerRun, Knife, Arrow, Orb, Floor, Wall;
+        public static ushort[] Idle = new ushort[2], Run = new ushort[2], Knives = new ushort[2], Arrows = new ushort[2], Orbs = new ushort[2], Floors = new ushort[2];
         public static ushort[] HeroIdle = Array.Empty<ushort>(), HeroRun = Array.Empty<ushort>();
     }
 
-    /// <summary>KayKit-Gegner/Helden für 3D-Sprites, sonst die Pixel-Variante. Gegner vorher entfernen.</summary>
-    public static void Use(bool kaykit, Animations anims)
+    /// <summary>Grafikstil: 0 = Klarschnitt (Ashen Hollow), 1 = 0x72-Pixel, 2 = KayKit-3D. Gegner vorher entfernen.</summary>
+    public static void Use(int style, Animations anims)
     {
-        UsingKayKit = kaykit && anims.Has(KayKit[0].AnimId);
-        Enemies = UsingKayKit ? KayKit : Pixel;
+        UsingKayKit = style == 2 && anims.Has(KayKit[0].AnimId);
+        UsingAshen = style == 0 && anims.Has(Ashen[0].AnimId);
+        Enemies = UsingKayKit ? KayKit : UsingAshen ? Ashen : Pixel;
+        int s = UsingAshen ? 0 : 1;   // Messer, Münzen, Boden: KayKit nutzt die 0x72-Teile
+        Anims.PlayerIdle = Anims.Idle[s]; Anims.PlayerRun = Anims.Run[s]; Anims.Knife = Anims.Knives[s]; Anims.Arrow = Anims.Arrows[s];
+        Anims.Orb = Anims.Orbs[s]; Anims.Floor = Anims.Floors[s];
     }
 
     public static void Register(Animations anims)
     {
-        Anims.PlayerIdle = anims.Register("knight_m_idle_anim", new Color(80, 140, 255, 255), 14);
-        Anims.PlayerRun  = anims.Register("knight_m_run_anim",  new Color(80, 140, 255, 255), 14, 12);
-        Anims.Knife      = anims.Register("weapon_knife",       new Color(255, 240, 120, 255), 4);
-        Anims.Arrow      = anims.Register("weapon_arrow",       new Color(255, 200, 80, 255), 4);
-        Anims.Orb        = anims.Register("coin_anim",          new Color(120, 230, 255, 255), 4, 10);
-        Anims.Floor      = anims.Register("floor_1",            new Color(40, 36, 46, 255), 16);
+        Anims.Idle[1]   = anims.Register("knight_m_idle_anim", new Color(80, 140, 255, 255), 14);
+        Anims.Run[1]    = anims.Register("knight_m_run_anim",  new Color(80, 140, 255, 255), 14, 12);
+        Anims.Knives[1] = anims.Register("weapon_knife",       new Color(255, 240, 120, 255), 4);
+        Anims.Arrows[1] = anims.Register("weapon_arrow",       new Color(255, 200, 80, 255), 4);
+        Anims.Orbs[1]   = anims.Register("coin_anim",          new Color(120, 230, 255, 255), 4, 10);
+        Anims.Floors[1] = anims.Register("floor_1",            new Color(40, 36, 46, 255), 16);
+        // Klarschnitt: 2 Atlas-Pixel = 1 Sprite-Pixel, daher Maßstab 0.5
+        Anims.Idle[0]   = anims.Register("ah_knight_idle",     new Color(210, 216, 219, 255), 14, 8, 0.5f);
+        Anims.Run[0]    = anims.Register("ah_knight_run",      new Color(210, 216, 219, 255), 14, 10, 0.5f);
+        Anims.Knives[0] = anims.Register("ah_knife",           new Color(210, 216, 219, 255), 4, 8, 0.5f);
+        Anims.Arrows[0] = anims.Register("ah_bolt",            new Color(52, 244, 231, 255), 4, 8, 0.5f);
+        Anims.Orbs[0]   = anims.Register("ah_coin",            new Color(207, 159, 48, 255), 4, 3, 0.5f);
+        Anims.Floors[0] = anims.Register("ah_floor",           new Color(70, 119, 45, 255), 16, 8, 0.5f);
+        Anims.Wall      = anims.Register("ah_wall",            new Color(110, 114, 140, 255), 24, 8, 0.5f);
+        foreach (var e in Ashen)
+            e.AnimId = anims.Register(e.Anim, e.Color, e.Radius * 2, 8, 0.5f);
         foreach (var e in Pixel)
             e.AnimId = anims.Register(e.Anim, e.Color, e.Radius * 2, 10);
 

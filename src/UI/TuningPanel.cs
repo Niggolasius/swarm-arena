@@ -41,7 +41,8 @@ public sealed class TuningPanel
         Btn("Datei", "Laden", () => Status(t.Load() ? "Geladen" : "Keine tuning.json gefunden"));
         Btn("Datei", "Alles auf Standard", () => { t.ResetToDefaults(); Status("Standardwerte gesetzt"); });
 
-        Tog("Grafik", "KayKit-3D-Figuren (sonst Pixel)", () => t.UseKayKit, v => g.SetArtStyle(v));
+        _items.Add(new Choice { Group = "Grafik", Label = "Stil", Get = () => t.ArtStyle, Set = v => g.SetArtStyle(v), Options = Content.StyleNames });
+        Tog("Grafik", "Schatten (Klarschnitt)", () => t.Shadows, v => t.Shadows = v);
         _items.Add(new Choice { Group = "Grafik", Label = "Held", Get = () => t.Hero, Set = v => t.Hero = v, Options = Content.HeroNames });
 
         Tog("Spiel", "Pause (P)", () => t.Paused, v => t.Paused = v);

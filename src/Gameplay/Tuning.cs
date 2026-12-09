@@ -10,7 +10,8 @@ namespace SwarmArena.Gameplay;
 public sealed class Tuning
 {
     // ---- Grafik
-    public bool UseKayKit = true;         // 3D-gebackene KayKit-Figuren statt 0x72-Pixel
+    public int ArtStyle = 0;              // 0 = Klarschnitt (Ashen Hollow), 1 = 0x72-Pixel, 2 = KayKit-3D
+    public bool Shadows = true;           // Klarschnitt: Schatten nach unten rechts (Licht oben links)
     public int Hero;                      // Index in Content.HeroNames
 
     // ---- Spiel

@@ -30,7 +30,7 @@ public sealed class SpriteAtlas : IDisposable
         foreach (var tiles in Directory.EnumerateFiles(assetsDir, "*.tiles", SearchOption.AllDirectories))
         {
             var png = Path.ChangeExtension(tiles, ".png");
-            if (File.Exists(png)) list.Add(Load(png, tiles, smooth: true));
+            if (File.Exists(png)) list.Add(Load(png, tiles, smooth: !File.ReadLines(tiles).FirstOrDefault()?.StartsWith("#pixel") ?? true));
         }
         list.RemoveAll(a => !a.Loaded);
         status = list.Count == 0 ? "Kein Atlas gefunden, Platzhalter aktiv" : "Atlanten: " + string.Join(", ", list.Select(a => a.Name));
@@ -44,7 +44,7 @@ public sealed class SpriteAtlas : IDisposable
         foreach (var raw in File.ReadLines(listFile))
         {
             var parts = raw.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length < 5) continue;
+            if (parts.Length < 5 || raw.StartsWith("#")) continue;
             a._regions[parts[0]] = new Rectangle(float.Parse(parts[1], inv), float.Parse(parts[2], inv),
                                                  float.Parse(parts[3], inv), float.Parse(parts[4], inv));
         }

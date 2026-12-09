@@ -26,9 +26,9 @@ public sealed class Animations
     private readonly List<Animation> _all = new();
     public Animation this[ushort id] => _all[id];
 
-    public ushort Register(string baseName, Color fallback, float fallbackSize, float fps = 8f)
+    public ushort Register(string baseName, Color fallback, float fallbackSize, float fps = 8f, float scale = 1f)
     {
-        _all.Add(new Animation { Name = baseName, FallbackColor = fallback, FallbackSize = fallbackSize, Fps = fps });
+        _all.Add(new Animation { Name = baseName, FallbackColor = fallback, FallbackSize = fallbackSize, Fps = fps, Scale = scale });
         return (ushort)(_all.Count - 1);
     }
 

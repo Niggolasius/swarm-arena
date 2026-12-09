@@ -104,7 +104,7 @@ public sealed class Game : IDisposable
         Content.Register(_anims);
         _atlases = SpriteAtlas.LoadAll(assetsDir, out _atlasStatus);
         _anims.Resolve(_atlases);
-        Content.Use(T.UseKayKit, _anims);
+        Content.Use(T.ArtStyle, _anims);
         _sfx = new Sfx();
         _hud = new Hud(this);
         LevelUp = new LevelUpChoice(this, _rng);
@@ -172,12 +172,14 @@ public sealed class Game : IDisposable
     public void ClearEnemies() => _world.Destroy(in _enemyQ);
 
     /// <summary>Grafikstil live wechseln. Gegner-IDs hängen am Stil, deshalb werden Gegner und Effekte geleert.</summary>
-    public void SetArtStyle(bool kaykit)
+    public void SetArtStyle(int style)
     {
-        T.UseKayKit = kaykit;
+        T.ArtStyle = style;
         _world.Destroy(in _enemyQ);
+        _world.Destroy(in _orbQ);
         _fx.Clear();
-        Content.Use(kaykit, _anims);
+        Content.Use(style, _anims);
+        foreach (var w in Weapons) w.Anim = w.Name == "Bogen" ? Content.Anims.Arrow : Content.Anims.Knife;
     }
     public void ClearEffects() => _fx.Clear();
     public void SkipWave() { if (State == GameState.Playing) EndWave(); }
@@ -689,7 +691,7 @@ public sealed class Game : IDisposable
                     new Velocity(d * speed),
                     new Projectile { Damage = w.Damage * pl.DamageMult * T.DamageMult, Life = range / speed * 1.15f, Radius = 4,
                                      Pierce = w.Pierce + pl.ExtraPierce + T.ExtraPierce, LastHit = Entity.Null },
-                    new Sprite { Anim = w.Anim });
+                    new Sprite { Anim = w.Name == "Bogen" ? Content.Anims.Arrow : Content.Anims.Knife });
             }
             pl.Facing = dir;
             _fx.Burst(pl.Pos + dir * 8f, dir, 3, 120f, 0.08f, 2f, new Color(255, 240, 200, 255), 40f);
@@ -815,7 +817,7 @@ public sealed class Game : IDisposable
         Raylib.BeginMode2D(cam);
 
         DrawFloor(viewMin, viewMax);
-        Raylib.DrawRectangleLinesEx(new Rectangle(0, 0, ArenaW, ArenaH), 3, new Color(120, 90, 70, 255));
+        if (!Content.UsingAshen) Raylib.DrawRectangleLinesEx(new Rectangle(0, 0, ArenaW, ArenaH), 3, new Color(120, 90, 70, 255));
         if (T.ShowGrid) DrawGridOverlay(viewMin, viewMax);
 
         // Schatten-Pass (Formen-Textur)
@@ -931,6 +933,18 @@ public sealed class Game : IDisposable
         for (int b = 0; b < buckets; b++) _bucket[b + 1] += _bucket[b];
         for (int i = 0; i < n; i++) _sorted[_bucket[Bucket(_cmds[i].Pos.Y)]++] = _cmds[i];
 
+        if (Content.UsingAshen && T.Shadows)
+        {   // Klarschnitt: Licht oben links -> Schatten-Ellipse leicht nach unten rechts versetzt, unter allen Figuren
+            var sc = new Color(13, 11, 16, 97);
+            for (int i = 0; i < n; i++)
+            {
+                ref var c = ref _sorted[i];
+                var a = _anims[c.Anim]; if (a.Frames.Length == 0) continue;
+                var f = a.Frames[0]; float feet = c.Pos.Y + f.Height * a.Scale * scale * 0.5f;
+                float r = MathF.Max(3f, f.Width * a.Scale * scale * 0.3f);
+                Raylib.DrawEllipse((int)(c.Pos.X + 2), (int)(feet + 1), r, MathF.Max(1f, r * 0.4f), sc);
+            }
+        }
         for (int i = 0; i < n; i++)
         {
             ref var c = ref _sorted[i];
@@ -962,6 +976,11 @@ public sealed class Game : IDisposable
             idle = Content.Anims.HeroIdle[h]; run = Content.Anims.HeroRun[h];
         }
         ushort anim = _anims.ForDirection(pl.Moving ? run : idle, pl.Facing);
+        if (Content.UsingAshen && T.Shadows && _anims[anim].Frames.Length > 0)
+        {
+            var a = _anims[anim]; var f = a.Frames[0]; float feet = pl.Pos.Y - 6 + f.Height * a.Scale * T.SpriteScale * 0.5f, r = f.Width * a.Scale * T.SpriteScale * 0.3f;
+            Raylib.DrawEllipse((int)(pl.Pos.X + 2), (int)(feet + 1), r, MathF.Max(1f, r * 0.4f), new Color(13, 11, 16, 97));
+        }
         DrawSprite(anim, pl.Pos - new Vector2(0, 6), animT, 0, pl.Facing.X < 0, blink ? new Color(255, 255, 255, 90) : Color.White, 0, T.SpriteScale, T.SpriteScale);
     }
 
@@ -994,6 +1013,20 @@ public sealed class Game : IDisposable
     private void DrawFloor(Vector2 viewMin, Vector2 viewMax)
     {
         var floor = _anims[Content.Anims.Floor];
+        if (Content.UsingAshen && floor.Frames.Length > 0)
+        {   // Flachboden A: eine große kachelbare Fläche, am Arenarand abgeschnitten
+            var fs = floor.Frames[0]; float t = fs.Width * floor.Scale;
+            int tx0 = Math.Max(0, (int)(viewMin.X / t)), ty0 = Math.Max(0, (int)(viewMin.Y / t));
+            int tx1 = Math.Min((int)MathF.Ceiling(ArenaW / t), (int)(viewMax.X / t) + 1), ty1 = Math.Min((int)MathF.Ceiling(ArenaH / t), (int)(viewMax.Y / t) + 1);
+            for (int ty = ty0; ty < ty1; ty++)
+            for (int tx = tx0; tx < tx1; tx++)
+            {
+                float w = MathF.Min(t, ArenaW - tx * t), h = MathF.Min(t, ArenaH - ty * t);
+                Raylib.DrawTexturePro(floor.Texture, new Rectangle(fs.X, fs.Y, w / floor.Scale, h / floor.Scale), new Rectangle(tx * t, ty * t, w, h), Vector2.Zero, 0, Color.White);
+            }
+            DrawWalls(viewMin, viewMax);
+            return;
+        }
         int x0 = Math.Max(0, (int)(viewMin.X / 16)), y0 = Math.Max(0, (int)(viewMin.Y / 16));
         int x1 = Math.Min((int)(ArenaW / 16), (int)(viewMax.X / 16) + 1), y1 = Math.Min((int)(ArenaH / 16), (int)(viewMax.Y / 16) + 1);
         long tiles = (long)(x1 - x0) * (y1 - y0);
@@ -1010,6 +1043,33 @@ public sealed class Game : IDisposable
         for (int y = y0; y < y1; y++)
         for (int x = x0; x < x1; x++)
             Raylib.DrawTextureRec(floor.Texture, src, new Vector2(x * 16, y * 16), Color.White);
+    }
+
+    /// <summary>Klarschnitt-Wand rund um die Arena: Oberseite + 10 px Frontfläche, Schlagschatten nach unten rechts.</summary>
+    private void DrawWalls(Vector2 viewMin, Vector2 viewMax)
+    {
+        var wall = _anims[Content.Anims.Wall];
+        if (wall.Frames.Length == 0) return;
+        var src = wall.Frames[0]; const float T = 24f, Face = 10f;
+        var ol = new Color(13, 11, 16, 255); var face = new Color(72, 68, 85, 255); var shadow = new Color(13, 11, 16, 80);
+        // Schatten des oberen Rands fällt auf den Boden (unten rechts)
+        Raylib.DrawRectangleRec(new Rectangle(3, 0, ArenaW - 3, 3), shadow);
+        Raylib.DrawRectangleRec(new Rectangle(0, 3, 3, ArenaH - 3), shadow);
+        void Tile(float x, float y)
+        {
+            if (x + T < viewMin.X || y + T < viewMin.Y || x > viewMax.X || y > viewMax.Y) return;
+            Raylib.DrawTexturePro(wall.Texture, src, new Rectangle(x, y, T, T), Vector2.Zero, 0, Color.White);
+        }
+        int n = (int)MathF.Ceiling(ArenaW / T) + 2, m = (int)MathF.Ceiling(ArenaH / T) + 2;
+        for (int i = -1; i < n; i++) { Tile(i * T, -T - Face); Tile(i * T, ArenaH); }
+        for (int j = -1; j < m; j++) { Tile(-T, j * T - Face); Tile(ArenaW, j * T - Face); }
+        // Frontfläche der oberen Wand + Konturen
+        Raylib.DrawRectangleRec(new Rectangle(-T, -Face, ArenaW + 2 * T, Face), face);
+        Raylib.DrawRectangleRec(new Rectangle(-T, -Face - 1, ArenaW + 2 * T, 1), ol);
+        Raylib.DrawRectangleRec(new Rectangle(-T, -1, ArenaW + 2 * T, 1), ol);
+        Raylib.DrawRectangleRec(new Rectangle(0, -Face, 1, ArenaH + Face), ol);
+        Raylib.DrawRectangleRec(new Rectangle(ArenaW - 1, -Face, 1, ArenaH + Face), ol);
+        Raylib.DrawRectangleRec(new Rectangle(-T, ArenaH, ArenaW + 2 * T, 1), ol);
     }
 
     private void DrawGridOverlay(Vector2 viewMin, Vector2 viewMax)
